@@ -1,0 +1,54 @@
+services:
+  server:
+    image: node:22-bookworm
+    working_dir: /app
+    command: ["node", "dist/index.js"]
+    volumes:
+      - ${SELFHUB_RELEASE_DIR:?set SELFHUB_RELEASE_DIR}:/app:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      NODE_ENV: "production"
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET}
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+      TRUST_PROXY: ${TRUST_PROXY:?set TRUST_PROXY}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-}
+      MODEL_NAME: ${MODEL_NAME:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      SELFHUB_NTFY_URL: ${SELFHUB_NTFY_URL:-}
+      SELFHUB_NTFY_TOPIC: ${SELFHUB_NTFY_TOPIC:-}
+      SELFHUB_NTFY_TOKEN: ${SELFHUB_NTFY_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: selfhub
+      POSTGRES_USER: selfhub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U selfhub -d selfhub"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+volumes:
+  postgres-data:
+    name: selfhub-postgres-prod

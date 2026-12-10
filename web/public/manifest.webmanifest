@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "Selfhub",
+  "short_name": "Selfhub",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f6f3",
+  "theme_color": "#285a49",
+  "icons": [
+    { "src": "/icons/selfhub-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/selfhub-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

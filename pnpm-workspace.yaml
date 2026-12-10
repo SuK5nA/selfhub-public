@@ -1,0 +1,14 @@
+packages:
+  - "shared"
+  - "server"
+  - "web"
+  - "desktop"
+
+# 允许执行安装脚本的依赖。esbuild（Vite 用的打包器）必须放行，否则前端构建跑不起来。
+allowBuilds:
+  "@prisma/client": true
+  "@prisma/engines": true
+  # Windows 验证阶段只生成解包目录，不运行 Squirrel 安装器的构建脚本。
+  electron-winstaller: false
+  esbuild: true
+  prisma: true

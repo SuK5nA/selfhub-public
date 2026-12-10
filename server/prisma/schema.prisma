@@ -1,0 +1,217 @@
+// 字段名映射为架构文档里的 snake_case。
+generator client {
+  provider      = "prisma-client-js"
+  output        = "../src/generated/prisma"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// 单用户表。id 固定为 self，同时作为登录用户名。
+model User {
+  id           String   @id
+  passwordHash String?  @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("user")
+}
+
+/// 全系统唯一的对象表。id 由应用生成 ULID，不使用自增。
+model Item {
+  id         String   @id
+  ownerId    String   @default("self") @map("owner_id")
+  type       String
+  title      String
+  payload    Json
+  tags       String[] @default([])
+  source     String?
+  externalId String?  @map("external_id")
+  version    Int      @default(1)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  deletedAt  DateTime? @map("deleted_at")
+
+  relationsFrom Relation[] @relation("RelationFrom")
+  relationsTo   Relation[] @relation("RelationTo")
+
+  @@unique([source, externalId], map: "item_source_external_id_key")
+  @@map("item")
+}
+
+/// 跨对象关系。外键不加级联删除，所有删除都走软删除。
+model Relation {
+  id        String   @id
+  fromId    String   @map("from_id")
+  toId      String   @map("to_id")
+  kind      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  fromItem Item @relation("RelationFrom", fields: [fromId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  toItem   Item @relation("RelationTo", fields: [toId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([fromId], map: "relation_from_id_idx")
+  @@index([toId], map: "relation_to_id_idx")
+  @@unique([fromId, toId, kind], map: "relation_from_to_kind_key")
+  @@map("relation")
+}
+
+/// 只追加不修改的事件流。seq 全局连续，volume 只做归档卷名。
+model Event {
+  seq         BigInt   @id @default(autoincrement())
+  actor       String
+  kind        String
+  subjectType String  @default("item") @map("subject_type")
+  subjectId   String  @map("subject_id")
+  payload     Json
+  at          DateTime @default(now())
+  volume      String   @default(dbgenerated("to_char(now(), 'YYYY-MM')"))
+  archivedAt  DateTime? @map("archived_at")
+  undoesSeq   BigInt?   @unique(map: "event_undoes_seq_key") @map("undoes_seq")
+  undoes      Event?    @relation("EventUndo", fields: [undoesSeq], references: [seq], onDelete: Restrict, onUpdate: Restrict)
+  undoneBy    Event?    @relation("EventUndo")
+
+  @@index([subjectType, subjectId], map: "event_subject_type_subject_id_idx")
+  @@index([subjectId, seq], map: "event_subject_id_seq_idx")
+  @@index([actor, at, seq], map: "event_actor_at_seq_idx")
+  @@index([at, seq], map: "event_at_seq_idx")
+  @@map("event")
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  expired
+  failed
+  executing
+
+  @@map("approval_status")
+}
+
+model Approval {
+  id                String         @id
+  actionName        String         @map("action_name")
+  params            Json
+  status            ApprovalStatus @default(pending)
+  requestedBy       String         @map("requested_by")
+  requestedDeviceId String         @map("requested_device_id")
+  expiresAt         DateTime       @map("expires_at")
+  executingAt       DateTime?      @map("executing_at")
+  decidedAt         DateTime?      @map("decided_at")
+  result            Json?
+
+  @@index([status, expiresAt], map: "approval_status_expires_at_idx")
+  @@map("approval")
+}
+
+/// 设备表。refreshHash 为空时，设备不能刷新登录令牌。
+model Device {
+  id          String   @id
+  name        String
+  platform    String
+  refreshHash String?  @map("refresh_hash")
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  runtimes    Runtime[]
+
+  @@map("device")
+}
+
+model Runtime {
+  id           String    @id
+  deviceId     String    @map("device_id")
+  tokenHash    String    @unique(map: "runtime_token_hash_key") @map("token_hash")
+  capabilities Json
+  version      String?
+  lastSeenAt   DateTime? @map("last_seen_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  revokedAt    DateTime? @map("revoked_at")
+  device       Device    @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  workspaces   Workspace[]
+
+  @@index([deviceId], map: "runtime_device_id_idx")
+  @@index([lastSeenAt], map: "runtime_last_seen_at_idx")
+  @@map("runtime")
+}
+
+model Workspace {
+  id        String    @id
+  runtimeId String    @map("runtime_id")
+  name      String
+  path      String
+  tier      String    @default("read")
+  excludes  Json
+  createdAt DateTime  @default(now()) @map("created_at")
+  deletedAt DateTime? @map("deleted_at")
+  runtime   Runtime   @relation(fields: [runtimeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([runtimeId, deletedAt], map: "workspace_runtime_id_deleted_at_idx")
+  @@map("workspace")
+}
+
+model Connector {
+  kind       String    @id
+  name       String
+  owner      String
+  repo       String
+  cursor     DateTime?
+  lastSyncAt DateTime? @map("last_sync_at")
+  lastError  String?   @map("last_error")
+  enabled    Boolean   @default(true)
+  job        ConnectorJob?
+
+  @@map("connector")
+}
+
+model ConnectorJob {
+  connectorKind String    @id @map("connector_kind")
+  dueAt         DateTime  @map("due_at")
+  status        String
+  attempts      Int       @default(0)
+  lockedAt      DateTime? @map("locked_at")
+  lease         String?
+  lastError     String?   @map("last_error")
+  connector     Connector @relation(fields: [connectorKind], references: [kind], onDelete: Restrict)
+
+  @@map("connector_job")
+}
+
+model ChatThread {
+  id       String        @id
+  title    String
+  messages ChatMessage[]
+  usage    ModelUsage[]
+
+  @@map("chat_thread")
+}
+
+model ChatMessage {
+  id       String @id
+  threadId String @map("thread_id")
+  role     String
+  text     String
+  thread   ChatThread @relation(fields: [threadId], references: [id], onDelete: Restrict)
+
+  @@index([threadId, id])
+  @@map("chat_message")
+}
+
+model ModelUsage {
+  id           String @id
+  threadId     String @map("thread_id")
+  model        String
+  inputTokens  Int?   @map("input_tokens")
+  outputTokens Int?   @map("output_tokens")
+  durationMs   Int    @map("duration_ms")
+  cost         Float?
+  failure      String?
+  tools        String[]
+  thread       ChatThread @relation(fields: [threadId], references: [id], onDelete: Restrict)
+
+  @@index([threadId, id])
+  @@map("model_usage")
+}

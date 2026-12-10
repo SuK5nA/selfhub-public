@@ -1,0 +1,21 @@
+{
+  "name": "selfhub",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "test:a5-sync": "cd server && node --env-file-if-exists=../.env --import tsx --test ../web/test/a5-sync.test.mjs",
+    "test:a6-flow": "cd server && node --env-file-if-exists=../.env --import tsx --test ../web/test/a6-flow.test.mjs",
+    "auth:init": "pnpm --filter @selfhub/server auth:init",
+    "db:up": "pnpm --filter @selfhub/server db:up",
+    "db:down": "pnpm --filter @selfhub/server db:down",
+    "dev:server": "pnpm --filter @selfhub/server dev",
+    "dev:web": "pnpm --filter @selfhub/web dev"
+  }
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 日志
+*.log
+
+# 环境变量：.env 及其一切变体都不进版本库，只有模板 .env.example 例外
+.env
+.env.*
+!.env.example
+
+# WorkBuddy 的本地工作数据。交接以 PROGRESS.md 为唯一来源，这里不提交
+.workbuddy/
+
+.DS_Store
+Thumbs.db

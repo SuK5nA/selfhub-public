@@ -1,0 +1,13 @@
+[Unit]
+Description=Selfhub encrypted PostgreSQL and site backup
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=SELFHUB_BACKUP_RETENTION_DAYS=7
+EnvironmentFile=/etc/selfhub/backup.env
+EnvironmentFile=/etc/selfhub/oss.env
+ExecStart=/bin/bash /opt/selfhub/deploy/backup/backup.sh /opt/backup/selfhub/daily /root/.local/share/selfhub-backup-keys/daily.key /opt/selfhub/docker-compose.yml /opt/selfhub/.env /opt/selfhub/web/current selfhub /etc/nginx/sites-enabled/hub ${SELFHUB_BACKUP_NGINX_INCLUDE}

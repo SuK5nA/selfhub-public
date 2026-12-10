@@ -1,0 +1,38 @@
+{
+  "name": "@selfhub/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prebuild": "pnpm db:generate",
+    "dev": "tsx watch --env-file-if-exists=../.env src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "postbuild": "node -e \"require('node:fs').cpSync('src/generated/prisma', 'dist/generated/prisma', { recursive: true })\"",
+    "start": "node --env-file-if-exists=../.env dist/index.js",
+    "auth:init": "node --env-file-if-exists=../.env --import tsx src/auth-init.ts",
+    "db:generate": "node --env-file-if-exists=../.env node_modules/prisma/build/index.js generate",
+    "db:up": "docker compose -f ../docker-compose.dev.yml up -d --wait",
+    "db:down": "docker compose -f ../docker-compose.dev.yml down",
+    "db:validate": "node --env-file-if-exists=../.env node_modules/prisma/build/index.js validate",
+    "db:migrate": "node --env-file-if-exists=../.env node_modules/prisma/build/index.js migrate dev",
+    "db:deploy": "node --env-file-if-exists=../.env node_modules/prisma/build/index.js migrate deploy",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "pnpm typecheck && node --env-file-if-exists=../.env --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@fastify/websocket": "11.3.8",
+    "@node-rs/argon2": "2.2.2",
+    "@prisma/client": "6.19.3",
+    "@selfhub/shared": "workspace:*",
+    "fastify": "^5.1.0",
+    "jose": "6.2.19",
+    "zod-to-json-schema": "3.25.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/ws": "8.18.2",
+    "prisma": "6.19.3",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

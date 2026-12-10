@@ -1,0 +1,58 @@
+{
+  "name": "@selfhub/desktop",
+  "version": "0.3.4",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "test:workspace": "pnpm --filter @selfhub/shared build && pnpm --filter @selfhub/web exec tsc -p ../desktop/tsconfig.json && node --test test/workspace.test.mjs",
+    "test:service": "pnpm --filter @selfhub/shared build && pnpm --filter @selfhub/web exec tsc -p ../desktop/tsconfig.json && node --test test/service-probe.test.mjs",
+    "test:local-model": "pnpm run build:app && node --test test/local-model.test.mjs",
+    "typecheck": "pnpm --filter @selfhub/web exec tsc -p ../desktop/tsconfig.json --noEmit",
+    "build:app": "pnpm --filter @selfhub/shared build && pnpm --filter @selfhub/web exec vite build --mode desktop && pnpm --filter @selfhub/web exec tsc -p ../desktop/tsconfig.json",
+    "package:proof": "install-electron && pnpm run build:app && electron-builder --dir --win --x64 --publish never",
+    "package:win": "install-electron && pnpm run build:app && electron-builder --win nsis zip --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "xin.sukuna.selfhub",
+    "productName": "Selfhub",
+    "asar": true,
+    "electronDist": "node_modules/electron/dist",
+    "files": ["dist/main.js", "dist/updater.js", "dist/window-state.js", "dist/local-service.js", "dist/local-model.js", "dist/runtime-connection.js", "dist/service-probe.js", "dist/workspace-bridge.js", "dist/workspace-exec.js", "dist/workspace-files.js", "dist/workspace-snapshots.js", "dist/workspace-preload.cjs", "dist/renderer/**/*"],
+    "extraResources": [
+      { "from": "build/selfhub.ico", "to": "selfhub.ico" },
+      { "from": "../shared", "to": "shared", "filter": ["package.json", "dist/ulid.js", "dist/workspace-diff.js", "dist/service-endpoint.js", "dist/workspace-exec-rules.js"] }
+    ],
+    "directories": { "output": "dist/package" },
+    "npmRebuild": false,
+    "publish": {
+      "provider": "generic",
+      "url": "https://selfhub.example.com/desktop/updates/windows/x64/"
+    },
+    "win": {
+      "icon": "build/selfhub.ico",
+      "artifactName": "${productName}-${version}-${arch}-portable.${ext}",
+      "signExecutable": false
+    },
+    "nsis": {
+      "artifactName": "${productName}-${version}-${arch}-setup.${ext}",
+      "include": "build/installer.nsh",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "packElevateHelper": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": false,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12"
+  }
+}
