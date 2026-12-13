@@ -1,6 +1,6 @@
 {
   "name": "@selfhub/desktop",
-  "version": "0.3.4",
+  "version": "0.3.9",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
@@ -22,7 +22,7 @@
     "productName": "Selfhub",
     "asar": true,
     "electronDist": "node_modules/electron/dist",
-    "files": ["dist/main.js", "dist/updater.js", "dist/window-state.js", "dist/local-service.js", "dist/local-model.js", "dist/runtime-connection.js", "dist/service-probe.js", "dist/workspace-bridge.js", "dist/workspace-exec.js", "dist/workspace-files.js", "dist/workspace-snapshots.js", "dist/workspace-preload.cjs", "dist/renderer/**/*"],
+    "files": ["dist/main.js", "dist/updater.js", "dist/window-state.js", "dist/local-service.js", "dist/local-model.js", "dist/runtime-connection.js", "dist/service-probe.js", "dist/workspace-bridge.js", "dist/workspace-exec.js", "dist/workspace-files.js", "dist/workspace-snapshots.js", "dist/workspace-preload.cjs", "dist/widget-rules.js", "dist/widget-windows.js", "dist/widget-preload.cjs", "dist/renderer/**/*"],
     "extraResources": [
       { "from": "build/selfhub.ico", "to": "selfhub.ico" },
       { "from": "../shared", "to": "shared", "filter": ["package.json", "dist/ulid.js", "dist/workspace-diff.js", "dist/service-endpoint.js", "dist/workspace-exec-rules.js"] }
@@ -31,7 +31,7 @@
     "npmRebuild": false,
     "publish": {
       "provider": "generic",
-      "url": "https://selfhub.example.com/desktop/updates/windows/x64/"
+      "url": "https://hub.sukuna.xin/desktop/updates/windows/x64/"
     },
     "win": {
       "icon": "build/selfhub.ico",

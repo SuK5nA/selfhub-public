@@ -60,6 +60,7 @@ export type RunMessage = z.infer<typeof runMessageSchema>;
 export const runPayloadSchema = z.object({
   thread_id: id,
   workspace_id: id.nullable(),
+  model_profile_id: z.union([id, z.literal('env-default')]).optional(),
   status: runStatusSchema,
   steps_used: z.number().int().nonnegative(),
   tool_calls_used: z.number().int().nonnegative(),

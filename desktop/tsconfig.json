@@ -9,5 +9,5 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src/main.ts", "src/workspace-preload.cts"]
+  "include": ["src/main.ts", "src/workspace-preload.cts", "src/widget-preload.cts"]
 }

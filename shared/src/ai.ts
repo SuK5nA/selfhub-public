@@ -15,6 +15,7 @@ export const chatTurnSchema = z.object({
   }).strict().optional(),
   max_steps: z.number().int().min(1).max(20).optional(),
   max_cost: z.number().finite().positive().max(10).optional(),
+  model_profile_id: z.union([id, z.literal('env-default')]).optional(),
 }).strict();
 export const chatThreadSchema = z.object({ id, title: z.string() });
 export const modelUsageSchema = z.object({

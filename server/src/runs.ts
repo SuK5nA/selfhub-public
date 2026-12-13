@@ -93,12 +93,16 @@ export function summarizeRun(item: Item): RunSummary {
 
 export async function createRunRecord(
   db: PrismaClient,
-  input: { threadId: string; workspaceId?: string | null; title: string; limits: RunLimits; actor: Actor; deviceId: string; initialMessages?: RunMessage[] },
+  input: {
+    threadId: string; workspaceId?: string | null; modelProfileId?: string;
+    title: string; limits: RunLimits; actor: Actor; deviceId: string; initialMessages?: RunMessage[];
+  },
 ) {
   const id = ulid();
   const payload: RunPayload = {
     thread_id: input.threadId,
     workspace_id: input.workspaceId ?? null,
+    ...(input.modelProfileId && { model_profile_id: input.modelProfileId as RunPayload['model_profile_id'] }),
     status: 'running',
     steps_used: 0,
     tool_calls_used: 0,

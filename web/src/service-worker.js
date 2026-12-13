@@ -23,7 +23,7 @@ self.addEventListener('fetch', (event) => {
   const { origin, pathname } = new URL(request.url);
   if (request.method !== 'GET' || origin !== self.location.origin) return;
 
-  if (request.mode === 'navigate' && /^\/(?:notes(?:\/[^/]+(?:\/edit)?)?|login|devices|sync|tasks|ai|activity|connectors|workspaces|services)?\/?$/.test(pathname)) {
+  if (request.mode === 'navigate' && /^\/(?:notes(?:\/[^/]+(?:\/edit)?)?|login|devices|sync|tasks|ai|activity|connectors|workspaces|services|cards)?\/?$/.test(pathname)) {
     event.respondWith(fetch(request).catch(async () => {
       const cache = await caches.open(cacheName);
       return await cache.match('/index.html') ?? Response.error();

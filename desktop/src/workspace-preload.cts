@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { WorkspaceBridge } from '../../shared/dist/workspaces.js';
 import type { LocalModelBridge } from '../../shared/dist/ai.js';
+import type { DesktopBridge, DesktopUpdateStatus, WidgetBridge, WidgetDetachOptions } from '../../shared/dist/cards.js';
 
 const workspace: WorkspaceBridge = {
   workspaces: () => ipcRenderer.invoke('workspace:workspaces'),
@@ -36,3 +37,34 @@ const localModel: LocalModelBridge = {
   abort: (requestId) => ipcRenderer.invoke(localModelPrefix + 'abort', requestId),
 };
 contextBridge.exposeInMainWorld('selfhubLocalModel', localModel);
+
+const widgetPrefix = 'selfhub:widget:';
+const widgetBridge: WidgetBridge = {
+  detachCard: (cardId: string, options?: WidgetDetachOptions) => ipcRenderer.invoke(widgetPrefix + 'detach', cardId, options),
+  reattachCard: (cardId: string) => ipcRenderer.invoke(widgetPrefix + 'reattach', cardId),
+  closeWidget: (cardId: string) => ipcRenderer.invoke(widgetPrefix + 'close', cardId),
+  setAlwaysOnTop: (cardId: string, alwaysOnTop: boolean) => ipcRenderer.invoke(widgetPrefix + 'set-always-on-top', cardId, alwaysOnTop),
+  isAlwaysOnTop: (cardId: string) => ipcRenderer.invoke(widgetPrefix + 'is-always-on-top', cardId),
+  listDetached: () => ipcRenderer.invoke(widgetPrefix + 'list-detached'),
+  onDetachedChange(listener) {
+    const channel = widgetPrefix + 'detached-changed';
+    const handler = (_event: Electron.IpcRendererEvent, ids: string[]) => listener(ids);
+    ipcRenderer.on(channel, handler);
+    return () => { ipcRenderer.removeListener(channel, handler); };
+  },
+};
+contextBridge.exposeInMainWorld('selfhubWidget', widgetBridge);
+
+const desktopPrefix = 'selfhub:desktop:';
+const desktopBridge: DesktopBridge = {
+  getStatus: () => ipcRenderer.invoke(desktopPrefix + 'get-status'),
+  checkForUpdates: () => ipcRenderer.invoke(desktopPrefix + 'check-updates'),
+  installUpdate: () => ipcRenderer.invoke(desktopPrefix + 'install-update'),
+  onStatusChange(listener) {
+    const channel = desktopPrefix + 'status-changed';
+    const handler = (_event: Electron.IpcRendererEvent, status: DesktopUpdateStatus) => listener(status);
+    ipcRenderer.on(channel, handler);
+    return () => { ipcRenderer.removeListener(channel, handler); };
+  },
+};
+contextBridge.exposeInMainWorld('selfhubDesktop', desktopBridge);

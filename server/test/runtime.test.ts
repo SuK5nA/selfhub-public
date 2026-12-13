@@ -630,11 +630,18 @@ test('service actions bind registration to the device and probe separately from 
   assert.equal(event.actor, 'user');
   assert.deepEqual(event.payload, { service_id: id, ...result });
 
-  const remove = await call('remove', { service_id: id, base_version: 2 });
-  assert.equal(remove.statusCode, 200);
   const undo = (seq: string) => app.inject({ method: 'POST', url: '/api/events/' + seq + '/undo', headers });
+  const renamed = await call('rename', { service_id: id, base_version: 2, title: '改名后服务' });
+  assert.equal(renamed.statusCode, 200);
+  assert.equal(renamed.json().data.version, 3);
+  assert.equal((await call('rename', { service_id: id, base_version: 2, title: '过期改名' })).statusCode, 409);
+  assert.equal((await undo(renamed.json().data.seq)).statusCode, 200);
+  assert.equal((await db.item.findUniqueOrThrow({ where: { id } })).title, '本机服务');
+
+  const remove = await call('remove', { service_id: id, base_version: 4 });
+  assert.equal(remove.statusCode, 200);
   assert.equal((await undo(remove.json().data.seq)).statusCode, 200);
-  assert.equal((await db.item.findUniqueOrThrow({ where: { id } })).version, 4);
+  assert.equal((await db.item.findUniqueOrThrow({ where: { id } })).version, 6);
   assert.equal((await undo(registered)).statusCode, 409);
   const fresh = await call('register', registerArgs);
   assert.equal((await undo(fresh.json().data.seq)).statusCode, 200);

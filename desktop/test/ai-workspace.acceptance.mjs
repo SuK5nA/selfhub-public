@@ -208,8 +208,8 @@ try {
   });
   const entry = join(localApp, 'dist', 'main.js');
   const compiled = (await readFile(entry, 'utf8'))
-    .replace('https://selfhub.example.com', origin)
-    .replace('wss://selfhub.example.com', origin.replace('http:', 'ws:'))
+    .replace('https://hub.sukuna.xin', origin)
+    .replace('wss://hub.sukuna.xin', origin.replace('http:', 'ws:'))
     .replace("protocol.handle('https'", "protocol.handle('http'");
   await writeFile(entry, compiled);
   await mkdir(join(localApp, 'build'));

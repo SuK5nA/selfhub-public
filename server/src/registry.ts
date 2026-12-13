@@ -70,6 +70,13 @@ type ActionDefinition<S extends Schema> = {
       undo?: never;
     }
   | {
+      mode: 'cloud';
+      effects: 'runtime';
+      tier: 'read';
+      run(input: S['_output'], ctx: RuntimeActionContext): Promise<Prisma.InputJsonValue>;
+      undo?: never;
+    }
+  | {
       mode: 'runtime';
       effects: 'runtime';
       tier: 'read';
@@ -118,6 +125,10 @@ function prepareAction<S extends Schema>(definition: ActionDefinition<S>) {
       if (definition.effects === 'external') {
         const { run } = definition;
         return { ok: true as const, effects: 'external' as const, run: (ctx: ExternalActionContext) => run(input.data, ctx) };
+      }
+      if (definition.effects === 'runtime') {
+        const { run } = definition;
+        return { ok: true as const, effects: 'runtime' as const, run: (ctx: RuntimeActionContext) => run(input.data, ctx) };
       }
       const { run } = definition;
       return { ok: true as const, effects: 'local' as const, run: (ctx: ActionContext) => run(input.data, ctx) };

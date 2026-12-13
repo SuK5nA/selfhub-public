@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   serviceAutoProbeSchema, serviceIdSchema, serviceListSchema, servicePayloadSchema, serviceProbeResultSchema,
-  serviceAlertStatusSchema, serviceRecordSchema, serviceRegisterSchema, serviceRemoveSchema, serviceSetAutoProbeSchema,
+  serviceAlertStatusSchema, serviceRecordSchema, serviceRegisterSchema, serviceRemoveSchema,
+  serviceRenameSchema, serviceSetAutoProbeSchema,
 } from '@selfhub/shared';
 import type { FastifyInstance } from 'fastify';
 import { appendEvent } from './db/events.js';
@@ -23,7 +24,7 @@ const retryDelayMs = 30_000;
 
 export const serviceModule = defineModule({
   type: 'service', schema: servicePayloadSchema, views: ['list'],
-  triggers: ['service.registered', configured, 'service.probed', statusChanged, 'service.removed'],
+  triggers: ['service.registered', 'service.renamed', configured, 'service.probed', statusChanged, 'service.removed'],
 });
 
 const missing = () => new ActionError(404, 'service_not_found', '服务不存在');
@@ -228,6 +229,36 @@ export function serviceActions(
         return (await tx.item.updateMany({
           where: { ...active, id: event.subjectId, deletedAt: { not: null }, version: payload.version },
           data: { deletedAt: null, version: { increment: 1 } },
+        })).count === 1;
+      } },
+    }),
+    defineAction({
+      ...humanWrite, name: 'service.rename', description: '重命名已登记的服务', params: serviceRenameSchema,
+      async run({ service_id, base_version, title }, { tx, actor }) {
+        const where = { ...active, id: service_id };
+        const item = await tx.item.findFirst({ where, select: { title: true, version: true } });
+        if (!item) throw missing();
+        if (item.version !== base_version) throw conflict();
+        if (item.title === title) return { id: service_id, version: item.version, seq: null };
+        const changed = await tx.item.updateMany({
+          where: { ...where, version: base_version },
+          data: { title, version: { increment: 1 } },
+        });
+        if (changed.count !== 1) throw conflict();
+        const version = base_version + 1;
+        const event = await appendEvent(tx, {
+          actor, kind: 'service.renamed', subjectId: service_id,
+          payload: { service_id, version, before_title: item.title },
+        });
+        return { id: service_id, version, seq: event.seq.toString() };
+      },
+      undo: { eventKind: 'service.renamed', async run(event, { tx }) {
+        const state = event.payload;
+        if (!state || typeof state !== 'object' || Array.isArray(state)
+          || typeof state.version !== 'number' || typeof state.before_title !== 'string') return false;
+        return (await tx.item.updateMany({
+          where: { ...active, id: event.subjectId, version: state.version },
+          data: { title: state.before_title, version: { increment: 1 } },
         })).count === 1;
       } },
     }),

@@ -46,19 +46,19 @@ function RuntimeCard({ deviceId, request }: { deviceId: string; request: Paramet
   }, [deviceId, request]);
 
   return (
-    <section className="card col" aria-labelledby="desktop-runtime-heading">
-      <h2 id="desktop-runtime-heading" style={{ margin: 0, fontSize: 15 }}>桌面运行时</h2>
-      {status === 'loading' && <p className="mut" role="status">正在查询运行时…</p>}
-      {status === 'offline' && <p className="mut" role="status">设备离线，暂时无法查询实时状态。</p>}
-      {status === 'unavailable' && <p className="mut" role="status">暂时无法查询运行时状态。</p>}
-      {status === 'available' && !runtimes?.length && <p className="mut">当前设备尚未登记运行时。</p>}
+    <section className="card col" style={{ gap: 10 }} aria-labelledby="desktop-runtime-heading">
+      <h3 id="desktop-runtime-heading" style={{ margin: 0 }}>本机运行时</h3>
+      {status === 'loading' && <p className="mut" style={{ margin: 0 }} role="status">正在查询运行时…</p>}
+      {status === 'offline' && <p className="mut" style={{ margin: 0 }} role="status">设备离线，暂时无法查询实时状态。</p>}
+      {status === 'unavailable' && <p className="mut" style={{ margin: 0 }} role="status">暂时无法查询运行时状态。</p>}
+      {status === 'available' && !runtimes?.length && <p className="mut" style={{ margin: 0 }}>当前设备尚未登记运行时。</p>}
       {runtimes?.map((runtime) => (
-        <div className="stats" key={runtime.id} style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
-          <div><span className="mut">状态</span><b>{status === 'available' ? (runtime.online ? '在线' : '离线') : '未知'}</b></div>
-          <div><span className="mut">最后心跳</span><b>{runtime.lastSeenAt
+        <div className="kv" key={runtime.id}>
+          <div><span>状态</span><b>{status === 'available' ? (runtime.online ? '在线' : '离线') : '未知'}</b></div>
+          <div><span>最后心跳</span><b>{runtime.lastSeenAt
             ? <time dateTime={runtime.lastSeenAt}>{dateFormat.format(new Date(runtime.lastSeenAt))}</time> : '尚未连接'}</b></div>
-          <div><span className="mut">版本</span><b>{runtime.version ?? '未记录'}</b></div>
-          <div><span className="mut">能力</span><b style={{ fontSize: 13 }}>{runtime.capabilities.join('、') || '无'}</b></div>
+          <div><span>版本</span><b className="mono">{runtime.version ?? '未记录'}</b></div>
+          <div><span>能力</span><b className="mono" style={{ fontSize: 12.5 }}>{runtime.capabilities.join('、') || '无'}</b></div>
         </div>
       ))}
     </section>
@@ -110,55 +110,51 @@ export function DevicePage({ request }: { request: (url: string, options?: Reque
   }
 
   return (
-    <section className="workspace-page col" style={{ gap: 14 }} aria-busy={busy}>
-      <header className="row w">
-        <h1 style={{ margin: 0, fontSize: 18 }} className="sp">设备管理</h1>
-        <button type="button" className="sm" disabled={busy} onClick={() => void updateList()}>刷新列表</button>
-      </header>
+    <section className="workspace-page col" aria-busy={busy}>
       {error && <p className="bar r" role="alert">{error}</p>}
-      {list && (
-        <>
-          <div className="bar b">吊销后设备无法续期，当前访问凭证最多还可用 15 分钟。</div>
-          {list.devices.length === 0 && <p className="mut">暂无设备。</p>}
-          <ul className="col" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+      <div className="card col" style={{ gap: 10 }}>
+        <div className="row">
+          <h2 style={{ margin: 0, fontSize: 16 }} className="sp">设备管理</h2>
+          <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void updateList()}>刷新列表</button>
+        </div>
+        <div className="bar b">吊销后设备无法续期，当前访问凭证最多还可用 15 分钟。</div>
+        {list && (
+          <>
+            {list.devices.length === 0 && <p className="mut" style={{ margin: 0 }}>暂无设备。</p>}
             {list.devices.map((device) => {
               const isCurrent = device.id === list.currentDeviceId;
               return (
-                <li className="card row w" key={device.id}>
-                  <span style={{ fontSize: 24 }} aria-hidden="true">{device.platform === 'android' ? '📱' : '🖥'}</span>
+                <div className="wsrow" key={device.id}>
                   <div className="sp" style={{ minWidth: 0 }}>
                     <div className="row w">
                       <strong>{device.name}</strong>
-                      {isCurrent && <span className="tag g">当前设备</span>}
+                      {isCurrent && <span className="bd ok">当前设备</span>}
+                      {device.refreshRevoked && <span className="bd">已退出或吊销</span>}
                     </div>
-                    <div className="mut">
+                    <div className="mut" style={{ fontSize: 12 }}>
                       {platformNames.get(device.platform) ?? device.platform} · 最后活跃{' '}
                       <time dateTime={device.lastSeenAt}>{dateFormat.format(new Date(device.lastSeenAt))}</time>
                     </div>
                   </div>
-                  <div className="row">
-                    {device.refreshRevoked ? (
-                      <span className="tag">已退出或吊销</span>
-                    ) : !isCurrent && (
-                      confirmId === device.id ? (
-                        <>
-                          <button type="button" className="sm" disabled={busy} onClick={() => setConfirmId(undefined)}>取消</button>
-                          <button type="button" className="d sm" disabled={busy}
-                            onClick={() => void updateList(device.id)}>确认吊销</button>
-                        </>
-                      ) : (
-                        <button type="button" className="d sm" disabled={busy} aria-label={'吊销 ' + device.name}
-                          onClick={() => setConfirmId(device.id)}>吊销</button>
-                      )
-                    )}
-                  </div>
-                </li>
+                  {!device.refreshRevoked && !isCurrent && (
+                    confirmId === device.id ? (
+                      <>
+                        <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setConfirmId(undefined)}>取消</button>
+                        <button type="button" className="btn d sm" disabled={busy}
+                          onClick={() => void updateList(device.id)}>确认吊销</button>
+                      </>
+                    ) : (
+                      <button type="button" className="btn d sm" disabled={busy} aria-label={'吊销 ' + device.name}
+                        onClick={() => setConfirmId(device.id)}>吊销</button>
+                    )
+                  )}
+                </div>
               );
             })}
-          </ul>
-          <RuntimeCard key={list.currentDeviceId} deviceId={list.currentDeviceId} request={request} />
-        </>
-      )}
+          </>
+        )}
+      </div>
+      {list && <RuntimeCard key={list.currentDeviceId} deviceId={list.currentDeviceId} request={request} />}
     </section>
   );
 }

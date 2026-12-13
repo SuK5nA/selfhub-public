@@ -1,4 +1,4 @@
-import { sseData, type ModelUsage } from '@selfhub/shared';
+import { sseData, type ModelUsage, type ThinkingLevel } from '@selfhub/shared';
 
 export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
 export type ModelMessage =
@@ -20,28 +20,52 @@ export class ModelFailure extends Error {
   constructor(readonly code: string, readonly retryable = false) { super(code); }
 }
 
-export function getModelConfig() {
+export type ModelConfig = {
+  endpoint: URL;
+  key: string;
+  names: string[];
+  inputRate: number;
+  outputRate: number;
+  maxContextTokens: number;
+  maxOutputTokens: number;
+  thinkingLevel: ThinkingLevel;
+};
+
+export function parseModelEndpoint(base: string): URL | undefined {
+  try {
+    const url = new URL(base.endsWith('/') ? base : base + '/');
+    const host = url.hostname.toLowerCase();
+    const local = host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+    if (url.username || url.password || url.search || url.hash) return undefined;
+    if (host === 'metadata.google.internal' || host.startsWith('169.254.')) return undefined;
+    if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) return undefined;
+    return new URL('chat/completions', url);
+  } catch {
+    return undefined;
+  }
+}
+
+export function getModelConfig(): ModelConfig | undefined {
   const key = process.env.MODEL_API_KEY?.trim();
   const base = process.env.MODEL_BASE_URL?.trim();
   const model = process.env.MODEL_NAME?.trim() || 'deepseek/deepseek-v4.1-flash-1017';
   if (!key || !base) return;
-  try {
-    const url = new URL(base.endsWith('/') ? base : base + '/');
-    const local = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
-    if (url.username || url.password || url.search || url.hash
-      || (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))) return;
-    const fallback = process.env.MODEL_FALLBACK_NAME?.trim();
-    const rate = (value?: string) => value?.trim() ? Number(value) : NaN;
-    return {
-      endpoint: new URL('chat/completions', url), key,
-      names: fallback && fallback !== model ? [model, fallback] : [model],
-      inputRate: rate(process.env.MODEL_INPUT_COST_PER_MILLION),
-      outputRate: rate(process.env.MODEL_OUTPUT_COST_PER_MILLION),
-    };
-  } catch { return undefined; }
+  const endpoint = parseModelEndpoint(base);
+  if (!endpoint) return undefined;
+  const fallback = process.env.MODEL_FALLBACK_NAME?.trim();
+  const rate = (value?: string) => value?.trim() ? Number(value) : NaN;
+  return {
+    endpoint, key,
+    names: fallback && fallback !== model ? [model, fallback] : [model],
+    inputRate: rate(process.env.MODEL_INPUT_COST_PER_MILLION),
+    outputRate: rate(process.env.MODEL_OUTPUT_COST_PER_MILLION),
+    maxContextTokens: 128_000,
+    maxOutputTokens: 65536,
+    thinkingLevel: 'off',
+  };
 }
 
-type Config = NonNullable<ReturnType<typeof getModelConfig>>;
+type Config = ModelConfig;
 
 function tokenCount(value: unknown) {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : null;
@@ -63,13 +87,18 @@ export async function completeModel(
       let text = '';
       const timeout = AbortSignal.timeout(25_000);
       try {
+        const thinkingParams = /(?:^|\/)deepseek[-/]/i.test(model)
+          ? { thinking: { type: config.thinkingLevel === 'off' ? 'disabled' : 'enabled' } }
+          : config.thinkingLevel !== 'off'
+            ? { reasoning_effort: config.thinkingLevel }
+            : {};
         const response = await fetch(config.endpoint, {
           method: 'POST', redirect: 'error',
           headers: { Authorization: 'Bearer ' + config.key, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             model, messages, ...(tools.length ? { tools } : {}), stream: true,
-            stream_options: { include_usage: true }, max_tokens: 65536,
-            ...(/(?:^|\/)deepseek[-/]/i.test(model) ? { thinking: { type: 'disabled' } } : {}),
+            stream_options: { include_usage: true }, max_tokens: config.maxOutputTokens,
+            ...thinkingParams,
           }),
           signal: AbortSignal.any([signal, timeout]),
         });

@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  chatFrameSchema, chatHistorySchema, chatThreadSchema, chatThreadsSchema, runDetailResponseSchema,
-  runListResponseSchema, sseData,
-  type ChatFrame, type LocalModelErrorCode, type LocalModelMessage, type RunSummary,
+  budgetSummarySchema, chatFrameSchema, chatHistorySchema, chatThreadSchema, chatThreadsSchema,
+  modelProfileListResponseSchema, runDetailResponseSchema, runListResponseSchema, sseData,
+  type BudgetSummary, type ChatFrame, type LocalModelErrorCode, type LocalModelMessage,
+  type ModelProfileSummary, type RunSummary,
 } from '@selfhub/shared';
 import { Link, useLocation } from 'react-router';
+import { triggerShellStatusRefresh } from './app';
+import { triggerCardsRefresh } from './float-dock';
+import { Icon } from './icons';
+import { triggerThemeRefresh } from './theme-preset';
 import { confirmAction, desktopLocalModel, desktopWorkspace, isOnline } from './platform';
 import { jsonPost, useOnline, type ApiRequest } from './task-page';
 
@@ -30,6 +35,27 @@ const localErrors: Record<LocalModelErrorCode, string> = {
   local_model_forbidden: '当前页面无法使用本地模型。',
   local_model_busy: '本地模型正在处理上一条消息。',
 };
+
+function renderMessageNodes(text: string): ReactNode {
+  const pattern = /\[([^\]\n]+)\]\((\/(?:cards|settings|activity|notes|tasks|services|workspaces|ai)(?:[?#][^\s)]*)?)\)|(^|[\s(])(\/(?:cards|settings|activity|workspaces))(?!\w)/g;
+  const parts: ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = pattern.exec(text)) !== null) {
+    const start = match.index;
+    const prefix = match[3] ?? '';
+    const route = match[2] ?? match[4] ?? '';
+    const label = match[1] ?? route;
+    if (start > last) parts.push(text.slice(last, start));
+    if (prefix) parts.push(prefix);
+    parts.push(<Link key={key++} to={route}>{label}</Link>);
+    last = start + match[0].length;
+  }
+  if (last === 0) return text;
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
 
 function localMessages(history: History['messages'], message: string) {
   const messages: LocalModelMessage[] = [{ role: 'user', content: message }];
@@ -90,8 +116,8 @@ function ApprovalPreview({ action, params }: { action: string; params: Record<st
     : undefined;
 
   return (
-    <div className="col" style={{ gap: 8, marginTop: 6, marginBottom: 8 }}>
-      {path && <div className="mut">目标文件：<code>{path}</code></div>}
+    <div className="col" style={{ gap: 8 }}>
+      {path && <div className="mut" style={{ fontSize: 12 }}>目标文件：<code>{path}</code></div>}
       {diffRows && (
         <div className="diff" aria-label="修改差异预览">
           {diffRows.map((row, idx) => (
@@ -105,9 +131,9 @@ function ApprovalPreview({ action, params }: { action: string; params: Record<st
         <pre className="code">{writeContent.split(/\r?\n/).slice(0, 40).join('\n')}</pre>
       )}
       {verifyCmd && <pre className="term" style={{ minHeight: 0, padding: '8px 12px' }}>{verifyCmd}</pre>}
-      <details>
-        <summary className="mut" style={{ cursor: 'pointer' }}>查看原始参数</summary>
-        <pre>{JSON.stringify(params, null, 2)}</pre>
+      <details className="fold">
+        <summary>查看原始参数</summary>
+        <pre className="js" style={{ marginTop: 6 }}>{JSON.stringify(params, null, 2)}</pre>
       </details>
     </div>
   );
@@ -136,6 +162,10 @@ export function AiPanel({ request, page, noteId, offline = false }: {
   const [liveOutput, setLiveOutput] = useState<{ name: string; text: string }>();
   const [activeRun, setActiveRun] = useState<RunSummary>();
   const [recentRuns, setRecentRuns] = useState<RunSummary[]>([]);
+  const [budget, setBudget] = useState<BudgetSummary>();
+  const [modelProfiles, setModelProfiles] = useState<ModelProfileSummary[]>([]);
+  const [selectedModelProfileId, setSelectedModelProfileId] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [decidedIds, setDecidedIds] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const [rollbackNotice, setRollbackNotice] = useState('');
@@ -149,6 +179,7 @@ export function AiPanel({ request, page, noteId, offline = false }: {
   const active = useRef<AbortController>();
   const localTurn = useRef<{ id: string; stop(): void }>();
   const selection = useRef<AbortController>();
+  const scrollRef = useRef<HTMLDivElement>(null);
   const threadLink = noteId ? '/notes/' + noteId : undefined;
 
   async function readHistory(id: string, signal: AbortSignal) {
@@ -156,10 +187,33 @@ export function AiPanel({ request, page, noteId, offline = false }: {
     return chatHistorySchema.parse(await response.json()).data;
   }
 
+  const loadModelProfiles = useCallback(async (signal?: AbortSignal, preferredId?: string) => {
+    const res = await request('/api/model-profiles', { signal }).catch(() => undefined);
+    if (!res?.ok || signal?.aborted) return;
+    const parsed = modelProfileListResponseSchema.safeParse(await res.json());
+    if (!parsed.success || signal?.aborted) return;
+    const { profiles } = parsed.data.data;
+    setModelProfiles(profiles);
+    setSelectedModelProfileId((current) => {
+      if (preferredId && profiles.some((p) => p.id === preferredId)) return preferredId;
+      if (current && profiles.some((p) => p.id === current)) return current;
+      return profiles.find((p) => p.is_default)?.id ?? profiles[0]?.id ?? '';
+    });
+  }, [request]);
+
+  const refreshBudget = useCallback(async (signal?: AbortSignal) => {
+    const budgetRes = await request('/api/budget', { signal }).catch(() => undefined);
+    if (!budgetRes?.ok || signal?.aborted) return;
+    const parsedBudget = budgetSummarySchema.safeParse((await budgetRes.json() as { data?: unknown }).data);
+    if (parsedBudget.success) setBudget(parsedBudget.data);
+  }, [request]);
+
   const loadThreads = useCallback(async (signal: AbortSignal) => {
     const [threadRes, runRes] = await Promise.all([
       request('/api/chat/threads', { signal }),
       request('/api/runs', { signal }).catch(() => undefined),
+      refreshBudget(signal),
+      loadModelProfiles(signal),
     ]);
     const result = chatThreadsSchema.parse(await threadRes.json());
     if (!signal.aborted) {
@@ -171,7 +225,7 @@ export function AiPanel({ request, page, noteId, offline = false }: {
         setRecentRuns(runs);
       }
     }
-  }, [request]);
+  }, [loadModelProfiles, refreshBudget, request]);
 
   useEffect(() => {
     if (offline) return;
@@ -187,14 +241,34 @@ export function AiPanel({ request, page, noteId, offline = false }: {
   }, [loadThreads, offline]);
 
   useEffect(() => {
-    const state = location.state as { workspaceId?: string; filePath?: string; excerpt?: string } | null;
+    const state = location.state as {
+      workspaceId?: string;
+      filePath?: string;
+      excerpt?: string;
+      prefillPrompt?: string;
+      startNewThread?: boolean;
+    } | null;
     if (!state) return;
+    if (state.startNewThread) {
+      setThreadId('');
+      setHistory({ messages: [], usage: [], runs: [] });
+      setSent('');
+      setText('');
+      setTools([]);
+      setLiveOutput(undefined);
+      setActiveRun(undefined);
+      setDecidedIds([]);
+      setError('');
+    }
     if (state.workspaceId) {
       setSelectedWorkspaceId(state.workspaceId);
       setWorkspace(true);
     }
     if (state.filePath || state.excerpt) {
       setFileContext({ path: state.filePath, excerpt: state.excerpt });
+    }
+    if (state.prefillPrompt) {
+      setPrompt(state.prefillPrompt);
     }
   }, [location.state]);
 
@@ -220,6 +294,12 @@ export function AiPanel({ request, page, noteId, offline = false }: {
       });
     return () => controller.abort();
   }, [mode, offline, online, request]);
+
+  useEffect(() => {
+    if (scrollRef.current && (text || sent || liveOutput || activeRun)) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [text, sent, liveOutput, activeRun]);
 
   async function select(id: string) {
     if (active.current && !localTurn.current) return;
@@ -357,6 +437,12 @@ export function AiPanel({ request, page, noteId, offline = false }: {
       if (frame.type === 'tool') {
         setLiveOutput(undefined);
         setTools((current) => [...current, frame]);
+        if (frame.status === 'completed' && frame.name.startsWith('card.')) {
+          triggerCardsRefresh();
+        }
+        if (frame.status === 'completed' && frame.name.startsWith('ui_theme.')) {
+          triggerThemeRefresh();
+        }
       }
       if (frame.type === 'error') throw new Error(frame.message);
       if (frame.type === 'done') {
@@ -383,6 +469,8 @@ export function AiPanel({ request, page, noteId, offline = false }: {
       }
     } finally {
       if (active.current === controller) { active.current = undefined; setBusy(false); }
+      void refreshBudget();
+      triggerShellStatusRefresh();
     }
   }
 
@@ -398,6 +486,7 @@ export function AiPanel({ request, page, noteId, offline = false }: {
       if (response.ok) {
         const refreshed = await request('/api/runs/' + activeRun.id);
         if (refreshed.ok) upsertRun(runDetailResponseSchema.parse(await refreshed.json()).data);
+        triggerShellStatusRefresh();
       }
     } catch {
       setError('中断请求发送失败，请检查活动日志。');
@@ -448,6 +537,7 @@ export function AiPanel({ request, page, noteId, offline = false }: {
       const nextDecided = [...new Set([...decidedIds, approvalId])];
       setDecidedIds(nextDecided);
       shouldResume = activeRun.pending_approvals.every((item) => nextDecided.includes(item.approval_id));
+      triggerShellStatusRefresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '审批处理失败。');
     } finally {
@@ -482,6 +572,7 @@ export function AiPanel({ request, page, noteId, offline = false }: {
           ...(noteId && { note_id: noteId }),
           ...(workspace && { workspace: true }),
           ...(workspace && selectedWorkspaceId && { workspace_id: selectedWorkspaceId }),
+          ...(selectedModelProfileId && { model_profile_id: selectedModelProfileId }),
           ...(workspace && fileContext && {
             context: {
               ...(fileContext.path && { path: fileContext.path }),
@@ -511,57 +602,90 @@ export function AiPanel({ request, page, noteId, offline = false }: {
         } catch { /* Keep the streamed reply visible when refreshing history fails. */ }
       }
       if (active.current === controller) { active.current = undefined; setBusy(false); }
+      void refreshBudget();
+      triggerShellStatusRefresh();
     }
   }
 
-  const runTagClass: Record<RunSummary['status'], string> = {
-    running: 'b',
-    waiting_approval: 'y',
-    completed: 'g',
-    failed: 'r',
+  const runBadgeClass: Record<RunSummary['status'], string> = {
+    running: 'info',
+    waiting_approval: 'warn',
+    completed: 'ok',
+    failed: 'bad',
     aborted: '',
-    limit_reached: 'r',
+    limit_reached: 'bad',
   };
 
   return (
-    <section className="split ai-split ai-panel">
+    <section className="aigrid fill ai-panel">
       {/* 左侧：会话列表 & 未完成运行 */}
-      <aside className="card col" style={{ gap: 8 }}>
-        <button type="button" className="p" onClick={() => void select('')} disabled={busy && !localGenerating}>
-          新会话
-        </button>
-        <select aria-label="历史会话" value={threadId} disabled={busy && !localGenerating}
-          onChange={(event) => void select(event.target.value)}>
-          <option value="">新会话</option>
-          {threads.map((thread) => <option key={thread.id} value={thread.id}>{thread.title}</option>)}
-        </select>
-        <div className="mut" style={{ marginTop: 4 }}>历史会话</div>
-        <div className="col" style={{ gap: 4 }}>
-          {threads.map((thread) => (
-            <button key={thread.id} type="button" className={`item${thread.id === threadId ? ' on' : ''}`}
-              disabled={busy && !localGenerating} onClick={() => void select(thread.id)}>
-              <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {thread.title}
-              </span>
-            </button>
-          ))}
-          {threads.length === 0 && <div className="mut">暂无历史会话</div>}
+      <aside className="list">
+        <div className="ai-thread-bar">
+          <button type="button" className="btn" onClick={() => void select('')} disabled={busy && !localGenerating}>
+            <Icon name="plus" small />新会话
+          </button>
+          <select
+            aria-label="历史会话"
+            value={threadId}
+            disabled={busy && !localGenerating}
+            onChange={(event) => void select(event.target.value)}
+          >
+            <option value="">新会话</option>
+            {threads.map((thread) => <option key={thread.id} value={thread.id}>{thread.title}</option>)}
+          </select>
+          <button
+            type="button"
+            className={`pill top-icon-btn mobile-only${drawerOpen ? ' on' : ''}`}
+            aria-expanded={drawerOpen}
+            aria-label="模型与工作区设置"
+            title="模型与工作区设置"
+            onClick={() => setDrawerOpen((v) => !v)}
+          >
+            <Icon name="settings" small />
+          </button>
+        </div>
+        <div className="ai-thread-list col" style={{ gap: 6 }}>
+          <div className="mut" style={{ fontSize: 12, marginTop: 4 }}>历史会话</div>
+          <div className="col" style={{ gap: 6 }}>
+            {threads.map((thread) => (
+              <button
+                key={thread.id}
+                type="button"
+                className={`th${thread.id === threadId ? ' on' : ''}`}
+                disabled={busy && !localGenerating}
+                onClick={() => void select(thread.id)}
+              >
+                <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {thread.title}
+                </span>
+              </button>
+            ))}
+            {threads.length === 0 && <div className="mut" style={{ fontSize: 12 }}>暂无历史会话</div>}
+          </div>
         </div>
         {mode === 'cloud' && !activeRun && recentRuns.some((run) => run.status === 'waiting_approval') && (
-          <div className="col" style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--bd)' }} aria-label="未完成编码运行">
-            <div className="mut">待审批任务</div>
+          <div className="col" style={{ marginTop: 6, paddingTop: 8, borderTop: '1px solid var(--line)', gap: 6 }} aria-label="未完成编码运行">
+            <div className="mut" style={{ fontSize: 12 }}>待审批任务（未完成编码运行）</div>
             {recentRuns.filter((run) => run.status === 'waiting_approval').slice(0, 3).map((run) => (
-              <button key={run.id} type="button" className="sm" disabled={busy} onClick={() => upsertRun(run)}>
-                恢复：{run.title}
+              <button
+                key={run.id}
+                type="button"
+                className="th"
+                style={{ borderColor: 'rgba(226, 179, 65, .5)' }}
+                disabled={busy}
+                onClick={() => upsertRun(run)}
+              >
+                <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{run.title}</span>
+                <small><Icon name="clock" small /> 等待审批 · {run.steps_used}/{run.limits.max_steps} 步</small>
               </button>
             ))}
           </div>
         )}
       </aside>
 
-      {/* 右侧：主对话区与多步运行监控 */}
-      <div className="card col" style={{ gap: 12 }}>
-        <div className="row w">
+      {/* 右侧：主对话区与防压扁滚动流 */}
+      <div className="conv">
+        <div className={`aihead${drawerOpen ? '' : ' mob-collapsed'}`}>
           {local ? (
             <div className="seg" role="group" aria-label="模型">
               <button type="button" className={mode === 'cloud' ? 'on' : ''} disabled={busy || offline}
@@ -570,14 +694,37 @@ export function AiPanel({ request, page, noteId, offline = false }: {
                 onClick={() => chooseMode('local')}>🖥 本地模型</button>
             </div>
           ) : (
-            <span className="tag b">☁ 云端模型</span>
+            <span className="bd info">☁ 云端模型</span>
           )}
           <span className="sp" />
           {mode === 'cloud' && (
-            <div className="row w" style={{ gap: 10 }}>
+            <>
+              {budget && (
+                <span
+                  className={`bd ${budget.status === 'exceeded' ? 'bad' : budget.status === 'warning' ? 'warn' : ''}`}
+                  title={`今日已用 $${budget.today_cost.toFixed(4)}`}
+                >
+                  本月 ${budget.month_cost.toFixed(2)} / {budget.monthly_limit}
+                </span>
+              )}
+              <select
+                aria-label="选择模型来源"
+                value={selectedModelProfileId}
+                disabled={busy || !online}
+                onChange={(e) => setSelectedModelProfileId(e.target.value)}
+              >
+                {modelProfiles.length === 0 && <option value="">未配置模型来源</option>}
+                {modelProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title} · {p.model_name}{p.thinking_level !== 'off' ? ` (${p.thinking_level})` : ''}
+                  </option>
+                ))}
+              </select>
+              <Link to="/settings" className="btn ghost sm" style={{ textDecoration: 'none' }}>
+                ⚙ 模型设置
+              </Link>
               <select
                 aria-label="选择工作区"
-                style={{ width: 'auto', minWidth: 160, padding: '4px 10px', fontSize: 13 }}
                 value={selectedWorkspaceId}
                 disabled={busy || !online}
                 onChange={(e) => {
@@ -594,15 +741,29 @@ export function AiPanel({ request, page, noteId, offline = false }: {
                 ))}
               </select>
               <label className="row" style={{ cursor: 'pointer' }}>
-                <button type="button" role="switch" aria-checked={workspace} aria-label="工作区模式"
-                  className={`sw${workspace ? ' on' : ''}`} disabled={busy}
-                  onClick={() => setWorkspace(!workspace)} />
-                <span>工作区模式</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={workspace}
+                  aria-label="工作区模式"
+                  className={`sw${workspace ? ' on' : ''}`}
+                  disabled={busy}
+                  onClick={() => setWorkspace(!workspace)}
+                />
+                <span style={{ fontSize: 13 }}>工作区模式</span>
               </label>
-            </div>
+            </>
           )}
         </div>
 
+        {mode === 'cloud' && budget?.status === 'exceeded' && budget.paused_reason && (
+          <div className="bar r" role="status">{budget.paused_reason}</div>
+        )}
+        {mode === 'cloud' && budget?.status === 'warning' && (
+          <div className="bar y" role="status">
+            本月模型费用已达预算的 {Math.round(budget.warning_ratio * 100)}%（${budget.month_cost.toFixed(2)} / ${budget.monthly_limit}），请注意控制高频调用。
+          </div>
+        )}
         {mode === 'local' && (
           <div className="bar b">
             <span>本地推理 · 记录保存到云端（仅生成回答，无法修改业务数据）</span>
@@ -610,218 +771,244 @@ export function AiPanel({ request, page, noteId, offline = false }: {
           </div>
         )}
         {workspace && mode === 'cloud' && (
-          <div className="mut">读取片段将发给模型。可写工作区的文件变更与验证需你批准，可随时停止与回滚。</div>
+          <div className="mut" style={{ fontSize: 12 }}>读取片段将发给模型。可写工作区的文件变更与验证需你批准，可随时停止与回滚。</div>
         )}
-        {threadLink && mode === 'cloud' && <div className="mut">当前关联笔记：<Link to={threadLink}>{noteId}</Link></div>}
+        {threadLink && mode === 'cloud' && (
+          <div className="mut" style={{ fontSize: 12 }}>当前关联笔记：<Link to={threadLink}>{noteId}</Link></div>
+        )}
         {!online && <div className="bar y">离线，仅可查看。</div>}
 
-        <div className="chat chat-transcript" aria-live="polite">
+        <div className="ai-scroll" ref={scrollRef} aria-live="polite">
           {history.messages.map((message) => (
             <article className={`msg ${message.role === 'user' ? 'u' : 'a'} chat-message`} key={message.id}>
-              <strong>{message.role === 'user' ? '你' : 'AI'}</strong>
-              <p>{message.text}</p>
+              <div className="who">{message.role === 'user' ? '你' : 'AI'}</div>
+              <p>{message.role === 'assistant' ? renderMessageNodes(message.text) : message.text}</p>
             </article>
           ))}
           {sent && (
             <article className="msg u chat-message">
-              <strong>你</strong>
+              <div className="who">你</div>
               <p>{sent}</p>
             </article>
           )}
           {text && (
             <article className="msg a chat-message">
-              <strong>AI</strong>
-              <p>{text}</p>
+              <div className="who">AI</div>
+              <p>{renderMessageNodes(text)}</p>
             </article>
           )}
           {busy && (
             <div className="col" style={{ gap: 6 }}>
-              <div className="tool" role="status">
+              <div className="row mut" style={{ fontSize: 12.5 }} role="status">
                 <span className="spin" />
                 <span>{liveOutput ? `正在执行 ${liveOutput.name}…` : '正在回复…'}</span>
               </div>
               {liveOutput?.text && <pre className="term" aria-label="实时命令输出">{liveOutput.text}</pre>}
             </div>
           )}
-        </div>
 
-        {history.runs.length > 0 && (
-          <details className="card" style={{ padding: '10px 14px' }}>
-            <summary className="fh" style={{ listStyle: 'none', cursor: 'pointer', fontSize: 13 }}>
-              <span>🕘 历史运行与工具回放（{history.runs.length} 轮）</span>
-            </summary>
-            <div className="col" style={{ marginTop: 10, gap: 10 }}>
-              {history.runs.map((run) => (
-                <div className="card col" style={{ padding: 12, gap: 8 }} key={run.run_id}>
-                  <div className="row w">
-                    <strong>{run.title}</strong>
-                    <span className={`tag ${runTagClass[run.status]}`}>{runStatusLabels[run.status]}</span>
-                    <span className="sp" />
-                    <span className="mut">{run.steps_used} 步 · {run.tool_calls_used} 次工具 · ${run.cost_used.toFixed(4)}</span>
+          {mode === 'cloud' && tools.some((t) => t.status === 'completed' && (t.name === 'card.create' || t.name === 'card.update' || t.name === 'card_template.create')) && (
+            <div className="bar b row w" role="status">
+              <span className="sp">✨ 卡片已创建或更新，可以前往卡片管理调整尺寸、内嵌页面或悬浮设置。</span>
+              <Link to="/cards" className="btn sm" style={{ textDecoration: 'none' }}>前往卡片管理 →</Link>
+            </div>
+          )}
+
+          {mode === 'cloud' && tools.length > 0 && (
+            <details className="fold" open={busy || tools.some((t) => t.status !== 'completed' || Boolean(t.output))}>
+              <summary>⚙ 本轮工具调用（{tools.length} 项）</summary>
+              <ul className="tool-list chat-tools" style={{ marginTop: 8 }} aria-label="工具调用">
+                {tools.map(({ name, status, detail, output }, index) => (
+                  <li className="tool" key={index}>
+                    <span>⚙ {name} · </span>
+                    <span className={`bd ${status === 'completed' ? 'ok' : status === 'approval' ? 'warn' : 'bad'}`}>
+                      {status === 'approval' ? <Link to="/activity">已提交审批，去活动日志批准</Link> : status === 'completed' ? '已执行' : '失败'}
+                    </span>
+                    {detail && <span className="mut"> · {detail}</span>}
+                    {status === 'completed' && (name === 'card.create' || name === 'card.update' || name === 'card_template.create') && (
+                      <Link to="/cards" style={{ marginLeft: 'auto', fontSize: 12 }}>在卡片管理查看与调整投放 →</Link>
+                    )}
+                    {output && (
+                      <details style={{ width: '100%', marginTop: 4 }} open={status === 'failed' || name === 'workspace.verify'}>
+                        <summary className="mut" style={{ fontSize: 12 }}>查看命令输出</summary>
+                        <pre className="term" style={{ marginTop: 6 }}>{output}</pre>
+                      </details>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          {mode === 'cloud' && activeRun && (
+            <section className={`card run ${activeRun.status} col`} style={{ gap: 8 }} aria-label="编码运行状态">
+              <div className="row w">
+                <strong style={{ fontSize: 15 }}>多步运行 · {activeRun.title}</strong>
+                <span className={`bd ${runBadgeClass[activeRun.status]}`}>{runStatusLabels[activeRun.status]}</span>
+                <span className="sp" />
+                {(activeRun.status === 'running' || activeRun.status === 'waiting_approval') && (
+                  <button type="button" className="btn d sm" disabled={reviewing} onClick={() => void stopRun()}>停止运行</button>
+                )}
+              </div>
+              <div className={`pbar ${activeRun.status === 'waiting_approval' ? 'w' : ''}`}>
+                <i style={{ width: `${Math.min(100, (activeRun.steps_used / activeRun.limits.max_steps) * 100)}%` }} />
+              </div>
+              <div className="stats">
+                <div><span>已用步数</span><b>{activeRun.steps_used} / {activeRun.limits.max_steps}</b></div>
+                <div><span>工具调用</span><b>{activeRun.tool_calls_used} / {activeRun.limits.max_tool_calls}</b></div>
+                <div><span>当前花费</span><b>${activeRun.cost_used.toFixed(4)} / ${activeRun.limits.max_cost}</b></div>
+              </div>
+              {activeRun.last_error && <p className="bar r" role="status">{activeRun.last_error}</p>}
+              {activeRun.status === 'waiting_approval' && activeRun.pending_approvals.length > 0 && (
+                <div className="col" aria-label="运行待审批操作">
+                  {activeRun.pending_approvals.map((item) => {
+                    const handled = decidedIds.includes(item.approval_id);
+                    return (
+                      <article className="apvcard" key={item.approval_id}>
+                        <strong>⏸ 待批准动作：{item.action}</strong>
+                        <ApprovalPreview action={item.action} params={item.params} />
+                        {handled ? <p className="mut" role="status">已处理此项</p> : (
+                          <div className="row">
+                            <button type="button" className="btn ok sm" disabled={!online || busy || reviewing}
+                              onClick={() => void decideRunApproval(activeRun.id, item.approval_id, 'approve')}>批准并继续</button>
+                            <button type="button" className="btn d sm" disabled={!online || busy || reviewing}
+                              onClick={() => void decideRunApproval(activeRun.id, item.approval_id, 'reject')}>拒绝</button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                  <div>
+                    <button type="button" className="btn sm ghost" disabled={!online || busy || reviewing}
+                      onClick={() => void resumeRun(activeRun.id)}>继续运行</button>
                   </div>
-                  {run.tools.length > 0 && (
-                    <ul className="tool-list">
-                      {run.tools.map((t, idx) => (
-                        <li className="tool" key={idx}>
-                          <span>⚙ {t.name}</span>
-                          <span className={`tag ${t.status === 'completed' ? 'g' : t.status === 'approval' ? 'y' : 'r'}`}>
-                            {t.status === 'completed' ? '已执行' : t.status === 'approval' ? '待审批' : '失败'}
-                          </span>
-                          {t.detail && <span className="mut">{t.detail}</span>}
-                          {t.diff && (
-                            <details style={{ width: '100%', marginTop: 4 }}>
-                              <summary className="mut" style={{ cursor: 'pointer' }}>查看改动 Diff（{t.diff.path}）</summary>
-                              <div className="diff" style={{ marginTop: 6 }}>
-                                {buildLineDiff(t.diff.old_text, t.diff.new_text).map((row, rIdx) => (
-                                  <div className={row.kind} key={rIdx}>
-                                    {row.kind === 'add' ? '+' : row.kind === 'remove' ? '−' : ' '}{row.text}
-                                  </div>
-                                ))}
-                              </div>
-                            </details>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
                 </div>
-              ))}
-            </div>
-          </details>
-        )}
-
-        {mode === 'cloud' && tools.length > 0 && (
-          <details className="card" style={{ padding: '10px 14px' }} open={busy || tools.some((t) => t.status !== 'completed' || Boolean(t.output))}>
-            <summary className="fh" style={{ listStyle: 'none', cursor: 'pointer', fontSize: 13 }}>
-              <span>⚙ 本轮工具调用（{tools.length} 项）</span>
-            </summary>
-            <ul className="tool-list chat-tools" style={{ marginTop: 8 }} aria-label="工具调用">
-              {tools.map(({ name, status, detail, output }, index) => (
-                <li className="tool" key={index}>
-                  <span>⚙ {name} · </span>
-                  <span className={`tag ${status === 'completed' ? 'g' : status === 'approval' ? 'y' : 'r'}`}>
-                    {status === 'approval' ? <Link to="/activity">已提交审批，去活动日志批准</Link> : status === 'completed' ? '已执行' : '失败'}
-                  </span>
-                  {detail && <span className="mut"> · {detail}</span>}
-                  {output && (
-                    <details style={{ width: '100%', marginTop: 4 }} open={status === 'failed' || name === 'workspace.verify'}>
-                      <summary className="mut" style={{ cursor: 'pointer' }}>查看命令输出</summary>
-                      <pre className="term" style={{ marginTop: 6 }}>{output}</pre>
-                    </details>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-
-        {mode === 'cloud' && activeRun && (
-          <section className={`card run ${activeRun.status}`} aria-label="编码运行状态">
-            <div className="row w">
-              <strong style={{ fontSize: 15 }}>多步运行 · {activeRun.title}</strong>
-              <span className={`tag ${runTagClass[activeRun.status]}`}>{runStatusLabels[activeRun.status]}</span>
-              <span className="sp" />
-              {(activeRun.status === 'running' || activeRun.status === 'waiting_approval') && (
-                <button type="button" className="d sm" disabled={reviewing} onClick={() => void stopRun()}>停止运行</button>
               )}
-            </div>
-            <div className="prog" style={{ margin: '10px 0 8px' }}>
-              <i style={{ width: `${Math.min(100, (activeRun.steps_used / activeRun.limits.max_steps) * 100)}%` }} />
-            </div>
-            <div className="stats">
-              <div><span className="mut">已用步数</span><b>{activeRun.steps_used} / {activeRun.limits.max_steps}</b></div>
-              <div><span className="mut">工具调用</span><b>{activeRun.tool_calls_used} / {activeRun.limits.max_tool_calls}</b></div>
-              <div><span className="mut">当前花费</span><b>${activeRun.cost_used.toFixed(4)} / ${activeRun.limits.max_cost}</b></div>
-            </div>
-            {activeRun.last_error && <p className="bar r" role="status" style={{ marginTop: 10 }}>{activeRun.last_error}</p>}
-            {activeRun.status === 'waiting_approval' && activeRun.pending_approvals.length > 0 && (
-              <div className="col" style={{ marginTop: 10 }} aria-label="运行待审批操作">
-                {activeRun.pending_approvals.map((item) => {
-                  const handled = decidedIds.includes(item.approval_id);
-                  return (
-                    <article className="apv" key={item.approval_id}>
-                      <strong>⏸ 待批准动作：{item.action}</strong>
-                      <ApprovalPreview action={item.action} params={item.params} />
-                      {handled ? <p className="mut" role="status">已处理此项</p> : (
-                        <div className="row">
-                          <button type="button" className="ok sm" disabled={!online || busy || reviewing}
-                            onClick={() => void decideRunApproval(activeRun.id, item.approval_id, 'approve')}>批准并继续</button>
-                          <button type="button" className="d sm" disabled={!online || busy || reviewing}
-                            onClick={() => void decideRunApproval(activeRun.id, item.approval_id, 'reject')}>拒绝</button>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-                <div>
-                  <button type="button" className="p sm" disabled={!online || busy || reviewing}
-                    onClick={() => void resumeRun(activeRun.id)}>继续运行</button>
+              {activeRun.changed_files.length > 0 && (
+                <div className="col" style={{ gap: 6 }}>
+                  <div className="row w">
+                    <span className="mut" style={{ fontSize: 12 }}>
+                      已写盘：{[...new Set(activeRun.changed_files.map((item) => item.path))].join('、')}
+                    </span>
+                    <span className="sp" />
+                    {hasDesktopWorkspace && activeRun.workspace_id && (
+                      <div className="row">
+                        <button type="button" className="btn d sm" disabled={!online || busy || rollingBack}
+                          onClick={() => void rollbackRunChanges(activeRun)}>
+                          {rollingBack ? '正在撤销…' : '一键撤销本轮改动'}
+                        </button>
+                        <Link to={`/workspaces?run=${activeRun.id}`} style={{ fontSize: 12.5 }}>
+                          去工作区查看快照 →
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                  {rollbackNotice && <div className="bar b" role="status">{rollbackNotice}</div>}
                 </div>
-              </div>
-            )}
-            {activeRun.changed_files.length > 0 && (
-              <div className="col" style={{ marginTop: 10, gap: 6 }}>
-                <div className="row w">
-                  <span className="mut">已写盘文件：{[...new Set(activeRun.changed_files.map((item) => item.path))].join('、')}</span>
-                  {hasDesktopWorkspace && activeRun.workspace_id && (
-                    <div className="row" style={{ marginLeft: 'auto' }}>
-                      <button type="button" className="d sm" disabled={!online || busy || rollingBack}
-                        onClick={() => void rollbackRunChanges(activeRun)}>
-                        {rollingBack ? '正在撤销…' : '一键撤销本轮改动'}
-                      </button>
-                      <Link to={`/workspaces?run=${activeRun.id}`} style={{ color: 'var(--pri)', fontSize: 13 }}>
-                        去工作区查看快照 →
-                      </Link>
+              )}
+            </section>
+          )}
+
+          {history.runs.length > 0 && (
+            <details className="fold">
+              <summary>🕘 历史运行与工具回放（{history.runs.length} 轮）</summary>
+              <div className="col" style={{ marginTop: 8, gap: 8 }}>
+                {history.runs.map((run) => (
+                  <div className="card col" style={{ padding: 10, background: 'var(--panel)', gap: 6 }} key={run.run_id}>
+                    <div className="row w">
+                      <strong>{run.title}</strong>
+                      <span className={`bd ${runBadgeClass[run.status]}`}>{runStatusLabels[run.status]}</span>
+                      <span className="sp" />
+                      <span className="mut mono" style={{ fontSize: 12 }}>{run.steps_used} 步 · {run.tool_calls_used} 次工具 · ${run.cost_used.toFixed(4)}</span>
                     </div>
-                  )}
-                </div>
-                {rollbackNotice && <div className="bar b" role="status">{rollbackNotice}</div>}
+                    {run.tools.length > 0 && (
+                      <ul className="tool-list">
+                        {run.tools.map((t, idx) => (
+                          <li className="tool" key={idx}>
+                            <code>{t.name}</code>
+                            <span className={`bd ${t.status === 'completed' ? 'ok' : t.status === 'approval' ? 'warn' : 'bad'}`}>
+                              {t.status === 'completed' ? '已执行' : t.status === 'approval' ? '待审批' : '失败'}
+                            </span>
+                            {t.detail && <span className="mut">{t.detail}</span>}
+                            {t.diff && (
+                              <details style={{ width: '100%' }}>
+                                <summary className="mut" style={{ fontSize: 12 }}>查看改动 Diff（{t.diff.path}）</summary>
+                                <div className="diff" style={{ marginTop: 4 }}>
+                                  {buildLineDiff(t.diff.old_text, t.diff.new_text).map((row, rIdx) => (
+                                    <div className={row.kind} key={rIdx}>
+                                      {row.kind === 'add' ? '+' : row.kind === 'remove' ? '−' : ' '}{row.text}
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
               </div>
-            )}
-          </section>
-        )}
+            </details>
+          )}
+
+          {history.usage.length > 0 && (
+            <details className="fold">
+              <summary>📊 模型用量明细（{history.usage.length} 次调用）</summary>
+              <ul className="col" style={{ marginTop: 8, gap: 6 }}>
+                {history.usage.map((usage, index) => (
+                  <li className="card" style={{ padding: 10 }} key={index}>
+                    <strong>{usage.model}</strong>
+                    <div className="mut mono" style={{ fontSize: 12 }}>
+                      输入 {usage.input_tokens ?? '未知'} · 输出 {usage.output_tokens ?? '未知'} token · {usage.duration_ms} ms
+                      {' · 费用 ' + (usage.cost === null ? '未知' : '$' + String(usage.cost))}
+                    </div>
+                    {usage.failure && <div className="mut" style={{ fontSize: 12 }}>调用结果 {usage.failure}</div>}
+                    {usage.tools.length > 0 && <div className="mut" style={{ fontSize: 12 }}>工具 {usage.tools.join('、')}</div>}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
 
         {error && <p role="alert" className="bar r">{error}</p>}
 
         {fileContext && mode === 'cloud' && (
-          <div className="bar b">
+          <div className="ctx">
             <span className="sp" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              📎 已关联文件：{fileContext.path ?? '选区片段'}
+              📎 已关联文件 <code>{fileContext.path ?? '选区片段'}</code>
               {fileContext.excerpt ? `（${fileContext.excerpt.length} 字符）` : ''}
             </span>
-            <button type="button" className="sm" onClick={() => setFileContext(undefined)}>清除</button>
+            <button type="button" className="btn sm ghost" onClick={() => setFileContext(undefined)}>清除</button>
           </div>
         )}
 
-        <form className="col chat-form" onSubmit={(event) => void send(event)}>
-          <textarea id="ai-prompt" aria-label="消息"
+        <form className="compose" onSubmit={(event) => void send(event)}>
+          <textarea
+            id="ai-prompt"
+            aria-label="消息"
             placeholder={mode === 'local' ? '输入要问本地模型的问题' : '把这条笔记整理成三条待办'}
-            rows={3} maxLength={4000} value={prompt}
-            onChange={(event) => setPrompt(event.target.value)} disabled={busy} required />
-          <div className="row">
-            <button type="submit" className="p" disabled={(mode === 'cloud' && !online) || busy || loading || !prompt.trim()}>发送</button>
-            {(busy || localGenerating) && <button type="button" className="d" onClick={() => void stopRun()}>停止</button>}
-          </div>
+            rows={2}
+            maxLength={4000}
+            value={prompt}
+            onChange={(event) => setPrompt(event.target.value)}
+            onKeyDown={(event) => {
+              if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && prompt.trim()) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+            disabled={busy}
+            required
+          />
+          {(busy || localGenerating) && (
+            <button type="button" className="btn d sm" onClick={() => void stopRun()}>停止</button>
+          )}
+          <button type="submit" className="btn" disabled={(mode === 'cloud' && !online) || busy || loading || !prompt.trim()}>
+            发送
+          </button>
         </form>
-
-        {history.usage.length > 0 && (
-          <details>
-            <summary className="mut" style={{ cursor: 'pointer' }}>模型用量 ({history.usage.length})</summary>
-            <ul className="col" style={{ listStyle: 'none', padding: 0, marginTop: 8 }}>
-              {history.usage.map((usage, index) => (
-                <li className="card" style={{ padding: 10 }} key={index}>
-                  <strong>{usage.model}</strong>
-                  <div className="mut">
-                    输入 {usage.input_tokens ?? '未知'} · 输出 {usage.output_tokens ?? '未知'} token · {usage.duration_ms} ms
-                    {' · 费用 ' + (usage.cost === null ? '未知' : String(usage.cost))}
-                  </div>
-                  {usage.failure && <div className="mut">调用结果 {usage.failure}</div>}
-                  {usage.tools.length > 0 && <div className="mut">工具 {usage.tools.join('、')}</div>}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
       </div>
     </section>
   );

@@ -172,8 +172,8 @@ try {
   await cp(join(desktop, 'dist', 'renderer'), join(dist, 'renderer'), { recursive: true });
   const mainPath = join(dist, 'main.js');
   const main = (await readFile(mainPath, 'utf8'))
-    .replace('https://selfhub.example.com', origin)
-    .replace('wss://selfhub.example.com', origin.replace('http:', 'ws:'))
+    .replace('https://hub.sukuna.xin', origin)
+    .replace('wss://hub.sukuna.xin', origin.replace('http:', 'ws:'))
     .replace("protocol.handle('https'", "protocol.handle('http'");
   // This harness code is compiled into the separately named test installers only.
   const harness = `

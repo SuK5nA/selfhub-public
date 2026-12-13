@@ -3,6 +3,8 @@ import {
   deviceListResponseSchema, runtimeListResponseSchema, serviceListDataSchema, serviceProbeResultSchema,
   serviceRegisterSchema, supportsServiceProbe, type Service, type ServiceProbeResult,
 } from '@selfhub/shared';
+import { triggerShellStatusRefresh } from './app';
+import { PageCardSlot } from './card-engine';
 import { confirmAction, isOnline, noteStorage, onNetworkChange } from './platform';
 
 const cacheKey = 'selfhub.services.v1';
@@ -47,6 +49,7 @@ export function ServicePage({ request, cached }: { request: Request; cached: boo
   const [devices, setDevices] = useState<Devices>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const [inlineEdit, setInlineEdit] = useState<{ id: string; title: string }>();
   const [unsaved, setUnsaved] = useState<Record<string, ServiceProbeResult | undefined>>({});
   const enabled = online && !cached;
   const localRuntimes = runtimes.filter((runtime) => runtime.online && runtime.deviceId === devices?.currentDeviceId);
@@ -62,11 +65,11 @@ export function ServicePage({ request, cached }: { request: Request; cached: boo
     const [runtimeResponse, deviceResponse] = await Promise.all([
       request('/api/runtimes', { signal }), request('/api/devices', { signal }),
     ]);
-    const runtimes = runtimeListResponseSchema.parse(await runtimeResponse.json()).data.runtimes;
-    const devices = deviceListResponseSchema.parse(await deviceResponse.json()).data;
+    const runtimesData = runtimeListResponseSchema.parse(await runtimeResponse.json()).data.runtimes;
+    const devicesData = deviceListResponseSchema.parse(await deviceResponse.json()).data;
     if (signal?.aborted) return;
-    setRuntimes(runtimes);
-    setDevices(devices);
+    setRuntimes(runtimesData);
+    setDevices(devicesData);
   }, [request]);
 
   useEffect(() => onNetworkChange(() => setOnline(true), () => setOnline(false)), []);
@@ -101,7 +104,7 @@ export function ServicePage({ request, cached }: { request: Request; cached: boo
     setBusy(key);
     setError('');
     try { await operation(); }
-    catch (error) { setError(error instanceof Error ? error.message : '服务操作失败'); }
+    catch (err) { setError(err instanceof Error ? err.message : '服务操作失败'); }
     finally { setBusy(''); }
   }
 
@@ -121,6 +124,7 @@ export function ServicePage({ request, cached }: { request: Request; cached: boo
       await call(request, 'register', input.data);
       form.reset();
       await list();
+      triggerShellStatusRefresh();
     });
   }
 
@@ -138,6 +142,7 @@ export function ServicePage({ request, cached }: { request: Request; cached: boo
       }
       setUnsaved((current) => ({ ...current, [service.id]: undefined }));
       await list().catch(() => setError('探测结果已保存，刷新列表失败。'));
+      triggerShellStatusRefresh();
     });
   }
 
@@ -146,6 +151,7 @@ export function ServicePage({ request, cached }: { request: Request; cached: boo
     void run(service.id, async () => {
       await call(request, 'remove', { service_id: service.id, base_version: service.version });
       await list();
+      triggerShellStatusRefresh();
     });
   }
 
@@ -158,101 +164,167 @@ export function ServicePage({ request, cached }: { request: Request; cached: boo
     });
   }
 
+  function commitRename(service: Service) {
+    if (!inlineEdit || inlineEdit.id !== service.id) return;
+    const trimmed = inlineEdit.title.trim();
+    setInlineEdit(undefined);
+    if (!trimmed || trimmed === service.title) return;
+    void run(service.id, async () => {
+      await call(request, 'rename', {
+        service_id: service.id, base_version: service.version, title: trimmed,
+      });
+      await list();
+    });
+  }
+
   function runtimeLabel(runtimeId: string) {
     const runtime = runtimes.find((row) => row.id === runtimeId);
     const name = devices?.devices.find((device) => device.id === runtime?.deviceId)?.name;
     return name ? name + ' · ' + (runtime?.version ?? '版本未知') : runtimeId;
   }
 
-  return <section className="workspace-page col" style={{ gap: 14 }} aria-busy={Boolean(busy)}>
-    <header className="row w">
-      <h1 style={{ margin: 0, fontSize: 18 }} className="sp">本机服务监控（{services.length}）</h1>
-      <button type="button" className="p sm" disabled={!enabled || Boolean(busy)} onClick={() => void run('refresh', async () => {
-        await Promise.all([list(), loadRuntimes()]);
-      })}>刷新列表</button>
-    </header>
-    {!enabled && <p className="bar y" role="status">离线，仅显示已缓存的服务。</p>}
-    {error && <p className="bar r" role="alert">{error}</p>}
+  return (
+    <section className="workspace-page col" aria-busy={Boolean(busy)}>
+      <PageCardSlot pageKey="services" request={request} online={enabled} />
+      <header className="row w">
+        <h2 style={{ margin: 0, fontSize: 16 }} className="sp">本机服务监控（{services.length}）</h2>
+        <button type="button" className="btn sm" disabled={!enabled || Boolean(busy)} onClick={() => void run('refresh', async () => {
+          await Promise.all([list(), loadRuntimes()]);
+          triggerShellStatusRefresh();
+        })}>刷新列表</button>
+      </header>
 
-    <details className="card">
-      <summary className="fh" style={{ listStyle: 'none', cursor: 'pointer' }}>＋ 登记新服务</summary>
-      <form className="col" style={{ marginTop: 12 }} onSubmit={register}>
-        <div className="grid2">
-          <div><label className="mut" htmlFor="service-title">名称</label><input id="service-title" name="title" maxLength={200} required disabled={!enabled} /></div>
-          <div><label className="mut" htmlFor="service-endpoint">地址</label><input id="service-endpoint" name="endpoint" type="url" maxLength={2048} required disabled={!enabled} /></div>
-        </div>
-        <div className="grid2">
-          <div>
-            <label className="mut" htmlFor="service-runtime">本机在线运行时</label>
-            <select id="service-runtime" name="runtime_id" required disabled={!enabled || localRuntimes.length === 0}>
-              {localRuntimes.length ? localRuntimes.map((runtime) =>
-                <option key={runtime.id} value={runtime.id}>{runtimeLabel(runtime.id)}</option>) : <option value="">没有本机在线运行时</option>}
-            </select>
-          </div>
-          <div><label className="mut" htmlFor="service-tags">标签（逗号分隔，选填）</label><input id="service-tags" name="tags" disabled={!enabled} /></div>
-        </div>
-        <div><button type="submit" className="p" disabled={!enabled || Boolean(busy) || localRuntimes.length === 0}>登记服务</button></div>
-      </form>
-    </details>
+      {!enabled && <p className="bar y" role="status">离线，仅显示已缓存的服务。</p>}
+      {error && <p className="bar r" role="alert">{error}</p>}
 
-    <ul className="grid3" style={{ listStyle: 'none', padding: 0, margin: 0 }} aria-label="服务列表">
-      {services.map((service) => {
-        const latest = unsaved[service.id];
-        const runtime = runtimes.find((row) => row.id === service.via_runtime);
-        const available = enabled && runtime?.online && supportsServiceProbe(runtime.version ?? undefined);
-        let health = '未知';
-        if (available && !service.probe_unavailable) {
-          if (!service.last_checked_at) health = '未探测';
-          else health = service.last_error ? '异常' : '在线';
-        }
-        const dotClass = health === '在线' ? '' : health === '异常' ? 'er' : 'off';
-        const tagClass = health === '在线' ? 'g' : health === '异常' ? 'r' : '';
-
-        return <li key={service.id} className="card col" style={{ gap: 10 }}>
-          <div className="row">
-            <span className={`dot ${dotClass}`} />
-            <strong className="sp">{service.title}</strong>
-            <span className={`tag ${tagClass}`} role="status">
-              {health}{health === '在线' && service.last_latency_ms !== null ? ` · ${service.last_latency_ms} ms` : ''}
-            </span>
-          </div>
-          <div className="mut" style={{ overflowWrap: 'anywhere' }}>{service.endpoint}</div>
-          <div className="mut">运行时：{runtimeLabel(service.via_runtime)}{enabled && runtime && !runtime.online ? '（离线）' : ''}</div>
-          {service.tags.length > 0 && <div className="row w">{service.tags.map((t) => <span className="tag" key={t}>{t}</span>)}</div>}
-          {!service.auto_probe && service.alert_opened_at && <div className="bar y">自动告警已暂停</div>}
-          {service.alert_opened_at && (
-            <div className="bar r" role="status">
-              <div>
-                故障始于 <time dateTime={service.alert_opened_at}>{dateFormat.format(new Date(service.alert_opened_at))}</time>
-                {service.alert_last_error && ' · ' + probeError[service.alert_last_error]}
-              </div>
-            </div>
-          )}
-          {service.alert_last_recovered_at && (
-            <div className="mut" role="status">最近自动恢复 <time dateTime={service.alert_last_recovered_at}>
-              {dateFormat.format(new Date(service.alert_last_recovered_at))}</time></div>
-          )}
-          {service.last_checked_at && <div className="mut">
-            最近探测 <time dateTime={service.last_checked_at}>{dateFormat.format(new Date(service.last_checked_at))}</time>
-            {service.last_status !== null && ' · HTTP ' + service.last_status}
-            {service.last_error && ' · ' + probeError[service.last_error]}
-          </div>}
-          {latest && <div className="bar b" role="status">本次手动探测未保存
-            {latest.http_status !== null && ' · HTTP ' + latest.http_status}
-            {' · ' + latest.latency_ms + ' ms'}
-            {latest.error_code && ' · ' + probeError[latest.error_code]}</div>}
-          <div className="row w" style={{ marginTop: 'auto', paddingTop: 4 }}>
-            <label className="row mut" style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={service.auto_probe} disabled={!enabled || Boolean(busy)}
-                onChange={(event) => setAutomatic(service, event.currentTarget.checked)} />
-              <span>自动探测</span>
+      <details className="card">
+        <summary>＋ 登记新服务</summary>
+        <form className="col" style={{ marginTop: 10 }} onSubmit={register}>
+          <div className="g2">
+            <label className="f" htmlFor="service-title">
+              名称
+              <input id="service-title" name="title" maxLength={200} required disabled={!enabled} />
             </label>
-            <span className="sp" />
-            <button type="button" className="sm" disabled={!enabled || Boolean(busy)} onClick={() => probe(service)}>立即探测</button>
-            <button type="button" className="sm d" disabled={!enabled || Boolean(busy)} onClick={() => remove(service)}>移除</button>
+            <label className="f" htmlFor="service-endpoint">
+              地址
+              <input id="service-endpoint" name="endpoint" type="url" maxLength={2048} required disabled={!enabled} />
+            </label>
           </div>
-        </li>;
-      })}
-    </ul>
-  </section>;
+          <div className="g2">
+            <label className="f" htmlFor="service-runtime">
+              本机在线运行时
+              <select id="service-runtime" name="runtime_id" required disabled={!enabled || localRuntimes.length === 0}>
+                {localRuntimes.length ? localRuntimes.map((runtime) =>
+                  <option key={runtime.id} value={runtime.id}>{runtimeLabel(runtime.id)}</option>) : <option value="">没有本机在线运行时</option>}
+              </select>
+            </label>
+            <label className="f" htmlFor="service-tags">
+              标签（逗号分隔，选填）
+              <input id="service-tags" name="tags" disabled={!enabled} />
+            </label>
+          </div>
+          <div>
+            <button type="submit" className="btn" disabled={!enabled || Boolean(busy) || localRuntimes.length === 0}>登记服务</button>
+          </div>
+        </form>
+      </details>
+
+      <ul className="g3" aria-label="服务列表">
+        {services.map((service) => {
+          const latest = unsaved[service.id];
+          const runtime = runtimes.find((row) => row.id === service.via_runtime);
+          const available = enabled && runtime?.online && supportsServiceProbe(runtime.version ?? undefined);
+          let health = '未知';
+          if (available && !service.probe_unavailable) {
+            if (!service.last_checked_at) health = '未探测';
+            else health = service.last_error ? '异常' : '在线';
+          }
+          const dotClass = health === '在线' ? '' : health === '异常' ? 'er' : 'off';
+          const badgeClass = health === '在线' ? 'ok' : health === '异常' ? 'bad' : '';
+
+          return (
+            <li key={service.id} className="card col" style={{ gap: 8 }}>
+              <div className="row">
+                <span className={`dot ${dotClass}`} />
+                {inlineEdit?.id === service.id && enabled && !busy ? (
+                  <input
+                    className="inline-edit sp"
+                    aria-label="编辑服务名称"
+                    value={inlineEdit.title}
+                    autoFocus
+                    maxLength={200}
+                    onChange={(e) => setInlineEdit({ id: service.id, title: e.target.value })}
+                    onBlur={() => commitRename(service)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setInlineEdit(undefined);
+                      }
+                    }}
+                  />
+                ) : (
+                  <strong
+                    className={`sp${enabled && !busy ? ' inline-click' : ''}`}
+                    onClick={() => { if (enabled && !busy) setInlineEdit({ id: service.id, title: service.title }); }}
+                  >
+                    {service.title}
+                  </strong>
+                )}
+                <span className={`bd ${badgeClass}`} role="status">
+                  {health}{health === '在线' && service.last_latency_ms !== null ? ` · ${service.last_latency_ms} ms` : ''}
+                </span>
+              </div>
+              <div className="mut mono" style={{ overflowWrap: 'anywhere', fontSize: 12 }}>{service.endpoint}</div>
+              <div className="mut" style={{ fontSize: 12 }}>
+                运行时：{runtimeLabel(service.via_runtime)}{enabled && runtime && !runtime.online ? '（离线）' : ''}
+              </div>
+              {service.tags.length > 0 && <div className="row w">{service.tags.map((t) => <span className="bd" key={t}>{t}</span>)}</div>}
+              {!service.auto_probe && service.alert_opened_at && <div className="bar y">自动告警已暂停</div>}
+              {service.alert_opened_at && (
+                <div className="bar r" role="status">
+                  <div>
+                    故障始于 <time dateTime={service.alert_opened_at}>{dateFormat.format(new Date(service.alert_opened_at))}</time>
+                    {service.alert_last_error && ' · ' + probeError[service.alert_last_error]}
+                  </div>
+                </div>
+              )}
+              {service.alert_last_recovered_at && (
+                <div className="mut" style={{ fontSize: 12 }} role="status">
+                  最近自动恢复 <time dateTime={service.alert_last_recovered_at}>{dateFormat.format(new Date(service.alert_last_recovered_at))}</time>
+                </div>
+              )}
+              {service.last_checked_at && (
+                <div className="mut" style={{ fontSize: 12 }}>
+                  最近探测 <time dateTime={service.last_checked_at}>{dateFormat.format(new Date(service.last_checked_at))}</time>
+                  {service.last_status !== null && ' · HTTP ' + service.last_status}
+                  {service.last_error && ' · ' + probeError[service.last_error]}
+                </div>
+              )}
+              {latest && (
+                <div className="bar b" role="status">
+                  本次手动探测未保存
+                  {latest.http_status !== null && ' · HTTP ' + latest.http_status}
+                  {' · ' + latest.latency_ms + ' ms'}
+                  {latest.error_code && ' · ' + probeError[latest.error_code]}
+                </div>
+              )}
+              <div className="row w" style={{ marginTop: 'auto', paddingTop: 4 }}>
+                <label className="row soft" style={{ cursor: 'pointer', fontSize: 13 }}>
+                  <input type="checkbox" checked={service.auto_probe} disabled={!enabled || Boolean(busy)}
+                    onChange={(event) => setAutomatic(service, event.currentTarget.checked)} />
+                  <span>自动探测</span>
+                </label>
+                <span className="sp" />
+                <button type="button" className="btn ghost sm" disabled={!enabled || Boolean(busy)} onClick={() => probe(service)}>立即探测</button>
+                <button type="button" className="btn d sm" disabled={!enabled || Boolean(busy)} onClick={() => remove(service)}>移除</button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
 }

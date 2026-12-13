@@ -1,4 +1,4 @@
-import type { LocalModelBridge, WorkspaceBridge } from '@selfhub/shared';
+import type { DesktopBridge, LocalModelBridge, WidgetBridge, WorkspaceBridge } from '@selfhub/shared';
 
 export function desktopWorkspace() {
   return (globalThis as typeof globalThis & { selfhubWorkspace?: WorkspaceBridge }).selfhubWorkspace;
@@ -6,6 +6,14 @@ export function desktopWorkspace() {
 
 export function desktopLocalModel() {
   return (globalThis as typeof globalThis & { selfhubLocalModel?: LocalModelBridge }).selfhubLocalModel;
+}
+
+export function desktopWidget() {
+  return (globalThis as typeof globalThis & { selfhubWidget?: WidgetBridge }).selfhubWidget;
+}
+
+export function desktopShell() {
+  return (globalThis as typeof globalThis & { selfhubDesktop?: DesktopBridge }).selfhubDesktop;
 }
 
 export function noteStorage() {

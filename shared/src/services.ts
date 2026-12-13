@@ -45,6 +45,7 @@ export const serviceRecordSchema = serviceIdSchema.extend({
   base_version: version, result: serviceProbeResultSchema, checked_at: timestamp,
 });
 export const serviceRemoveSchema = serviceIdSchema.extend({ base_version: version });
+export const serviceRenameSchema = serviceRemoveSchema.extend({ title: z.string().trim().min(1).max(200) });
 export const serviceAutoProbeSchema = serviceRemoveSchema;
 export const serviceSetAutoProbeSchema = serviceRemoveSchema.extend({ auto_probe: z.boolean() });
 export const serviceListSchema = z.object({}).strict();

@@ -15,6 +15,10 @@ export * from './runtimes.js';
 export * from './services.js';
 export * from './workspaces.js';
 export * from './workspace-diff.js';
+export * from './web.js';
+export * from './model-profiles.js';
+export * from './cards.js';
+export * from './theme.js';
 export { sseData } from './sse.js';
 
 /**

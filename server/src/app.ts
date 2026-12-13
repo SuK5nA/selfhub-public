@@ -21,6 +21,11 @@ import { registerTaskRoutes, taskActions, taskModule } from './tasks.js';
 import { chatActions, registerChatRoutes } from './chat.js';
 import { registerRunRoutes, runActions, runModule } from './runs.js';
 import { registerAuditRoutes } from './audit.js';
+import { registerBudgetRoutes } from './budget.js';
+import { modelProfileActions, modelProfileModule, registerModelProfileRoutes } from './model-profiles.js';
+import { cardActions, cardModule, cardTemplateActions, cardTemplateModule, registerCardRoutes } from './cards.js';
+import { registerUiThemeRoutes, uiThemeActions, uiThemeModule } from './theme.js';
+import { webActions } from './web-tools.js';
 import { connectorActions, issueModule } from './connector-actions.js';
 import { registerConnectorRoutes } from './connectors.js';
 import {
@@ -28,7 +33,7 @@ import {
   rejectRequest, requestApproval, transactionTimedOut,
 } from './review.js';
 
-const actionNamePattern = /^[a-z][a-z0-9]*\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+const actionNamePattern = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 
 const deviceRevokeAction = defineAction({
   name: 'device.revoke',
@@ -54,6 +59,7 @@ export function buildApp(options: {
   db?: PrismaClient;
   actions?: readonly ReturnType<typeof defineAction>[];
   githubFetch?: typeof fetch;
+  webFetch?: typeof fetch;
   connectorPoll?: boolean;
   servicePoll?: boolean;
 } = {}) {
@@ -62,10 +68,12 @@ export function buildApp(options: {
   const serviceScheduler = createServiceScheduler(db, runtimeCommands);
   const registry = collectRegistry(
     [deviceRevokeAction, ...noteActions, ...taskActions, ...chatActions, ...runActions, ...connectorActions, ...workspaceActions,
+      ...modelProfileActions, ...cardActions, ...cardTemplateActions, ...uiThemeActions,
+      ...webActions(options.webFetch),
       ...serviceActions(db, runtimeCommands, serviceScheduler.unavailable),
       ...workspaceReadActions(db, runtimeCommands), ...workspaceWriteActions(db, runtimeCommands),
       ...workspaceExecActions(db, runtimeCommands), ...(options.actions ?? [])],
-    [noteModule, taskModule, runModule, serviceModule, issueModule],
+    [noteModule, taskModule, runModule, serviceModule, issueModule, modelProfileModule, cardModule, cardTemplateModule, uiThemeModule],
   );
   const trustedProxy = process.env.TRUST_PROXY?.trim();
   const app = Fastify({
@@ -76,14 +84,17 @@ export function buildApp(options: {
 
   app.decorateRequest('deviceId', '');
   const notifyNotesChanged = registerEventStream(app);
-  type Invocation = { name: string; deviceId: string; actor: ActionContext['actor']; internal: boolean; signal?: AbortSignal };
+  type Invocation = {
+    name: string; deviceId: string; actor: ActionContext['actor']; internal: boolean;
+    signal?: AbortSignal; forceApproval?: boolean;
+  };
   const calls = new Map<string, Invocation>();
   const callers = new WeakMap<FastifyRequest, Invocation>();
 
   async function invoke(name: string, body: Prisma.InputJsonValue, deviceId: string, internal = false,
-    actor: Invocation['actor'] = 'ai', signal?: AbortSignal) {
+    actor: Invocation['actor'] = 'ai', signal?: AbortSignal, forceApproval = false) {
     const id = randomUUID();
-    calls.set(id, { name, deviceId, actor, internal, signal });
+    calls.set(id, { name, deviceId, actor, internal, signal, forceApproval });
     try {
       const result = await app.inject({
         method: 'POST', url: '/api/actions/' + encodeURIComponent(name), payload: JSON.stringify(body),
@@ -127,7 +138,8 @@ export function buildApp(options: {
       || name.startsWith('connector.') !== (actor === 'connector') || serviceSchedulerAction !== (actor === 'scheduler')) {
       return reply.code(404).send({ ok: false, error: { code: 'action_not_found', message: '动作不存在' } });
     }
-    const needsApproval = !action.internal && approvalRequired(action.tier, actor, Boolean(action.undo));
+    const needsApproval = !action.internal
+      && (Boolean(caller?.forceApproval) || approvalRequired(action.tier, actor, Boolean(action.undo)));
     const originalParams = request.body ?? null;
     try {
       const prepared = action.prepare(needsApproval ? originalParams : request.body);
@@ -190,6 +202,10 @@ export function buildApp(options: {
   registerWorkspaceRoutes(app, db);
   registerReviewRoutes(app, db, registry, notifyNotesChanged);
   registerAuditRoutes(app, db, registry);
+  registerBudgetRoutes(app, db);
+  registerModelProfileRoutes(app, db);
+  registerCardRoutes(app, db);
+  registerUiThemeRoutes(app, db);
   registerChatRoutes(app, db, registry, invoke, runtimeCommands);
   registerRunRoutes(app, db);
   registerConnectorRoutes(app, db, (name, body, deviceId) => invoke(name, body, deviceId, true, 'connector'),

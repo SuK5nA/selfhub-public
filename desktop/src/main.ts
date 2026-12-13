@@ -11,17 +11,20 @@ import { createRuntimeConnection } from './runtime-connection.js';
 import { createWorkspaceCatalog, installWorkspaceBridge, workspaceCommandHandler } from './workspace-bridge.js';
 import { startUpdater, type UpdateEvent } from './updater.js';
 import { createLocalModel, validLocalMessages } from './local-model.js';
+import type { DesktopUpdateStatus } from '../../shared/dist/cards.js';
+import { isAllowedDesktopPage } from './widget-rules.js';
+import { installWidgetWindows } from './widget-windows.js';
 
-const origin = 'https://selfhub.example.com';
-const eventStream = 'wss://selfhub.example.com/api/events/stream';
+const origin = 'https://hub.sukuna.xin';
+const eventStream = 'wss://hub.sukuna.xin/api/events/stream';
 const appId = 'xin.sukuna.selfhub';
 let desktopWindow: BrowserWindow | undefined;
 let tray: Tray | undefined;
 let quitting = false;
 let stopLocalService: (() => void) | undefined;
 let stopRuntime: (() => void) | undefined;
+let closeWidgets: (() => void) | undefined;
 let updater: ReturnType<typeof startUpdater>;
-const pageRoute = /^\/(?:login|devices|sync|tasks|ai|activity|connectors|workspaces|services|notes(?:\/(?:new|[0-7][0-9A-HJKMNP-TV-Z]{25}(?:\/edit)?))?)?\/?$/;
 const assetRoute = /^\/(?:assets|icons)\/[A-Za-z0-9_-]+\.(?:js|css|png)$/;
 const apiRoute = /^\/api\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const assetTypes = new Map([
@@ -161,7 +164,7 @@ function installTray() {
     : join(app.getAppPath(), 'build', 'selfhub.ico');
   const iconTray = new Tray(icon);
   tray = iconTray;
-  iconTray.setToolTip('Selfhub');
+  iconTray.setToolTip('Selfhub v' + app.getVersion());
   iconTray.on('click', showDesktop);
   iconTray.on('right-click', () => {
     let checked = false;
@@ -172,10 +175,23 @@ function installTray() {
       enabled = false;
       logDesktop('login_item_failed');
     }
+    const status = updater?.getStatus();
+    const updateItem = status?.phase === 'downloaded'
+      ? { label: `重启安装 v${status.availableVersion ?? ''}`, click: () => { void updater?.install(); } }
+      : status?.phase === 'downloading'
+        ? {
+            label: `正在下载 v${status.availableVersion ?? ''} (${status.percent ?? 0}%)`,
+            click: () => { updater?.check({ manual: true, showDialog: true }); },
+          }
+        : status?.phase !== 'unavailable'
+          ? { label: '检查更新', click: () => { updater?.check({ manual: true, showDialog: true }); } }
+          : null;
     iconTray.popUpContextMenu(Menu.buildFromTemplate([
+      { label: `Selfhub v${app.getVersion()}`, enabled: false },
+      { type: 'separator' },
       { label: '打开 Selfhub', click: showDesktop },
       { label: '开机启动', type: 'checkbox', checked, enabled, click: toggleLoginItem },
-      ...(updater ? [{ label: '检查更新', click: () => updater?.check() }] : []),
+      ...(updateItem ? [updateItem] : []),
       { type: 'separator' },
       { label: '退出', click: quitDesktop },
     ]));
@@ -199,7 +215,7 @@ function installMenu() {
 }
 
 function isLocalPage(url: URL) {
-  return url.origin === origin && (pageRoute.test(url.pathname) || url.pathname === '/index.html');
+  return isAllowedDesktopPage(origin, url.href);
 }
 
 function isLocalResource(url: URL) {
@@ -298,6 +314,13 @@ async function openDesktop() {
     ...savedWindow.bounds,
     show: false,
     title: 'Selfhub',
+    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#00000000',
+      symbolColor: '#94a3b8',
+      height: 36,
+    },
     webPreferences: {
       session: desktopSession,
       contextIsolation: true,
@@ -311,6 +334,8 @@ async function openDesktop() {
   desktopWindow = window;
   installWorkspaceBridge(window, origin, catalog, local);
   installLocalModel(window);
+  const widgets = installWidgetWindows(window, desktopSession, origin, showDesktop, () => quitting);
+  closeWidgets = widgets.closeAll;
   window.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
@@ -321,8 +346,41 @@ async function openDesktop() {
   installTray();
   if (savedWindow.maximized) window.maximize();
   window.show();
-  updater = startUpdater(window, logDesktop);
-  window.once('closed', () => { desktopWindow = undefined; });
+  updater = startUpdater(window, logDesktop, (status: DesktopUpdateStatus) => {
+    if (tray) {
+      const tip = status.phase === 'downloading'
+        ? `Selfhub v${status.version} · 下载 v${status.availableVersion ?? ''} (${status.percent ?? 0}%)`
+        : status.phase === 'downloaded'
+          ? `Selfhub v${status.version} · 新版 v${status.availableVersion ?? ''} 待安装`
+          : `Selfhub v${status.version}`;
+      tray.setToolTip(tip);
+    }
+    if (!window.isDestroyed()) {
+      window.webContents.send('selfhub:desktop:status-changed', status);
+    }
+  });
+  const desktopPrefix = 'selfhub:desktop:';
+  const desktopAllowed = (event: IpcMainInvokeEvent) => {
+    const frame = event.senderFrame;
+    return !window.isDestroyed() && event.sender === window.webContents && frame
+      && frame === window.webContents.mainFrame && isLocalPage(new URL(frame.url));
+  };
+  ipcMain.handle(desktopPrefix + 'get-status', (event) => {
+    if (!desktopAllowed(event)) throw new Error('forbidden');
+    return updater?.getStatus() ?? { version: app.getVersion(), phase: 'unavailable' };
+  });
+  ipcMain.handle(desktopPrefix + 'check-updates', (event) => {
+    if (!desktopAllowed(event)) throw new Error('forbidden');
+    return updater?.checkManual() ?? { version: app.getVersion(), phase: 'unavailable' };
+  });
+  ipcMain.handle(desktopPrefix + 'install-update', async (event) => {
+    if (!desktopAllowed(event)) return { ok: false };
+    return { ok: Boolean(await updater?.install()) };
+  });
+  window.once('closed', () => {
+    for (const name of ['get-status', 'check-updates', 'install-update']) ipcMain.removeHandler(desktopPrefix + name);
+    desktopWindow = undefined;
+  });
   window.webContents.on('will-frame-navigate', (event) => {
     if (!event.isMainFrame || !isLocalPage(new URL(event.url))) event.preventDefault();
   });
@@ -365,6 +423,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', showDesktop);
   app.on('before-quit', () => {
     quitting = true;
+    closeWidgets?.();
     updater?.stop();
     stopRuntime?.();
     stopLocalService?.();

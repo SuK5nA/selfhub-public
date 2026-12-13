@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { useLocation, useMatch, useNavigate, useParams } from 'react-router';
+import { PageCardSlot } from './card-engine';
+import { Icon } from './icons';
+import { useGlobalLayoutEdit } from './layout-prefs';
 import type { NoteCache, NoteDetail, NoteList } from './note-cache';
 import { useNoteConnection } from './note-connection';
 import { isOnline } from './platform';
@@ -102,37 +105,37 @@ function NoteEditor({ original, online, connectionStatus, request, onCancel, onS
 
   return (
     <div className="col">
-      <h1 style={{ margin: 0, fontSize: 20 }}>{original ? '编辑笔记' : '新建笔记'}</h1>
+      <h2 style={{ margin: 0, fontSize: 18 }}>{original ? '编辑笔记' : '新建笔记'}</h2>
       <form className="note-editor col" style={{ border: 0, padding: 0, margin: 0, maxWidth: 'none' }} onSubmit={(event) => void save(event)} aria-busy={saving}>
-        <div>
-          <label className="mut" htmlFor="note-title">标题</label>
-          <input id="note-title" value={title} onChange={(event) => setTitle(event.target.value)} required disabled={saving} />
-        </div>
+        <label className="f" htmlFor="note-title">
+          标题
+          <input id="note-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="输入笔记标题…" required disabled={saving} />
+        </label>
         <div className="note-blocks">
           {blocks.map((block, index) => (
             <div className="note-block" key={block.block_id}>
               <div className="note-controls">
                 <label className="mut" htmlFor={block.block_id}>正文{blocks.length > 1 ? ` ${index + 1}` : ''}</label>
-                <button type="button" className="sm" aria-label={`移除第 ${index + 1} 段`} disabled={saving}
+                <button type="button" className="btn d sm" aria-label={`移除第 ${index + 1} 段`} disabled={saving}
                   onClick={() => setBlocks((current) => current.filter(({ block_id }) => block_id !== block.block_id))}>移除段落</button>
               </div>
-              <textarea id={block.block_id} rows={4} value={block.text} disabled={saving} onChange={(event) => {
+              <textarea id={block.block_id} rows={4} value={block.text} disabled={saving} placeholder="输入段落内容…" onChange={(event) => {
                 const text = event.target.value;
                 setBlocks((current) => current.map((entry) => entry.block_id === block.block_id ? { ...entry, text } : entry));
               }} />
             </div>
           ))}
         </div>
-        <button className="note-add-paragraph sm" type="button" disabled={saving}
+        <button className="note-add-paragraph btn ghost sm" type="button" disabled={saving}
           onClick={() => {
             const block = newTextBlock();
             setBlocks((current) => [...current, block]);
           }}>＋ 添加段落</button>
-        <p className="muted" role="status">{online ? connectionStatus : '当前离线，联网后才能保存。'}</p>
+        <p className="muted" role="status" style={{ margin: 0 }}>{online ? connectionStatus : '当前离线，联网后才能保存。'}</p>
         {error && <p className="bar r" role="alert">{error}</p>}
         <div className="note-controls">
-          <button type="submit" className="p" disabled={saving || !online}>{saving ? '正在保存…' : '保存笔记'}</button>
-          <button type="button" disabled={saving} onClick={onCancel}>取消</button>
+          <button type="submit" className="btn" disabled={saving || !online}>{saving ? '正在保存…' : '保存笔记'}</button>
+          <button type="button" className="btn ghost" disabled={saving} onClick={onCancel}>取消</button>
         </div>
       </form>
     </div>
@@ -168,6 +171,15 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
   const [deletionBusy, setDeletionBusy] = useState(false);
   const [deletionError, setDeletionError] = useState('');
   const [syncStatus, setSyncStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+
+  const [inlineTitle, setInlineTitle] = useState<string>();
+  const [inlineBlock, setInlineBlock] = useState<{ block_id: string; text: string }>();
+  const [pendingNewBlock, setPendingNewBlock] = useState<NoteBlock>();
+  const [inlineSaving, setInlineSaving] = useState(false);
+  const [inlineError, setInlineError] = useState('');
+  const [editingLayout, setEditingLayout] = useState(false);
+  useGlobalLayoutEdit(editingLayout, setEditingLayout);
+
   const listRequest = useRef<AbortController>();
   const detailRequest = useRef<AbortController>();
   const syncRequest = useRef<AbortController>();
@@ -183,6 +195,11 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
     setSyncStatus('idle');
     setDeleteApproval(undefined);
     setDeletionError('');
+    setInlineTitle(undefined);
+    setInlineBlock(undefined);
+    setPendingNewBlock(undefined);
+    setInlineSaving(false);
+    setInlineError('');
     return () => {
       activeRoute.current = undefined;
       syncRequest.current?.abort();
@@ -191,9 +208,9 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
   }, [location.key]);
 
   useEffect(() => {
-    const query = noteListQuery(search);
+    const queryStr = noteListQuery(search);
     if (!online) {
-      const snapshot = cache.readList(query);
+      const snapshot = cache.readList(queryStr);
       setList(snapshot);
       setListError(!snapshot);
       return;
@@ -201,10 +218,10 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
     const controller = new AbortController();
     listRequest.current = controller;
     const { signal } = controller;
-    fetchNoteList(request, query, signal)
+    fetchNoteList(request, queryStr, signal)
       .then((data) => {
         if (signal.aborted) return;
-        cache.saveList(query, data);
+        cache.saveList(queryStr, data);
         setList(data);
         setListError(false);
       })
@@ -327,19 +344,112 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
     }
   }, [cache, detail, list, request, query, selectedId, setSync, sync.cursor]);
 
+  const inlineActive = inlineTitle !== undefined || inlineBlock !== undefined || pendingNewBlock !== undefined || inlineSaving;
+
   useEffect(() => {
-    // Keep the editor's original version and the note being approved stable until the user leaves that state.
-    if (!online || creating || editing || deletionBusy || deleteApproval || syncing) return;
+    // Keep the editor's original version and active inline edits stable until the user commits or leaves.
+    if (!online || creating || editing || deletionBusy || deleteApproval || syncing || inlineActive) return;
     if (notification > handledNotification.current) void syncNotes(notification);
-  }, [online, creating, editing, deletionBusy, deleteApproval, syncing, notification, syncNotes]);
+  }, [online, creating, editing, deletionBusy, deleteApproval, syncing, inlineActive, notification, syncNotes]);
 
   function openNote(id: string, replace = false) {
     setDetail(undefined);
     setDetailFailure(undefined);
     setConflictCopyId(undefined);
     setDeletionError('');
+    setInlineTitle(undefined);
+    setInlineBlock(undefined);
+    setPendingNewBlock(undefined);
+    setInlineError('');
     reloadDetail((revision) => revision + 1);
     navigate('/notes/' + id, { replace });
+  }
+
+  async function commitInlineUpdate(nextTitle: string, nextBlocks: NoteBlock[], clearEditor: () => void) {
+    if (!detail || !isOnline() || inlineSaving) return false;
+    setInlineSaving(true);
+    setInlineError('');
+    try {
+      const response = await request('/api/actions/note.update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: detail.id,
+          base_version: detail.version,
+          title: nextTitle,
+          blocks: nextBlocks,
+        }),
+      });
+      if (response.status === 409) {
+        const conflict = noteUpdateConflictResponseSchema.safeParse(await response.json());
+        if (conflict.success) {
+          clearEditor();
+          loadPage({ q: search.q, cursors: [] });
+          if (activeRoute.current === location.key) {
+            openNote(conflict.data.error.conflict_copy.id, true);
+            setConflictCopyId(conflict.data.error.conflict_copy.id);
+          }
+          return true;
+        }
+        setInlineError('笔记暂时无法保存，你的修改仍保留在编辑框里。');
+        return false;
+      }
+      if (!response.ok) {
+        setInlineError('笔记保存失败，请稍后重试。');
+        return false;
+      }
+      noteWriteResponseSchema.parse(await response.json());
+      clearEditor();
+      reloadDetail((r) => r + 1);
+      loadPage({ q: search.q, cursors: [] });
+      return true;
+    } catch {
+      setInlineError('暂时无法确认保存结果，请检查笔记状态。');
+      return false;
+    } finally {
+      setInlineSaving(false);
+    }
+  }
+
+  async function commitInlineTitle() {
+    if (!detail || inlineTitle === undefined || inlineSaving) return;
+    const trimmed = inlineTitle.trim();
+    if (!trimmed || trimmed === detail.title) {
+      setInlineTitle(undefined);
+      setInlineError('');
+      return;
+    }
+    await commitInlineUpdate(trimmed, detail.blocks, () => setInlineTitle(undefined));
+  }
+
+  async function commitInlineBlock() {
+    if (!detail || !inlineBlock || inlineSaving) return;
+    const target = detail.blocks.find((b) => b.block_id === inlineBlock.block_id);
+    if (!target || target.text === inlineBlock.text) {
+      setInlineBlock(undefined);
+      setInlineError('');
+      return;
+    }
+    const nextBlocks = detail.blocks.map((entry) =>
+      entry.block_id === inlineBlock.block_id ? { ...entry, text: inlineBlock.text } : entry,
+    );
+    await commitInlineUpdate(detail.title, nextBlocks, () => setInlineBlock(undefined));
+  }
+
+  async function removeInlineBlock(blockId: string) {
+    if (!detail || inlineSaving) return;
+    const nextBlocks = detail.blocks.filter((entry) => entry.block_id !== blockId);
+    await commitInlineUpdate(detail.title, nextBlocks, () => setInlineBlock(undefined));
+  }
+
+  async function commitPendingNewBlock() {
+    if (!detail || !pendingNewBlock || inlineSaving) return;
+    if (!pendingNewBlock.text.trim()) {
+      setPendingNewBlock(undefined);
+      setInlineError('');
+      return;
+    }
+    await commitInlineUpdate(detail.title, [...detail.blocks, pendingNewBlock], () => setPendingNewBlock(undefined));
   }
 
   async function requestDeletion(note: NoteDetail) {
@@ -416,30 +526,58 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
 
   const isEditingView = creating || (editing && Boolean(detail));
   const hasSelection = Boolean(selectedId) || isEditingView;
+  const awaitingDecision = Boolean(deleteApproval);
+  const canInlineEdit = Boolean(online && detail && !syncing && !deletionBusy && !awaitingDecision);
   const syncButton = (
-    <button type="button" className="sm" disabled={!online || syncing || deletionBusy || Boolean(deleteApproval)}
+    <button type="button" className="btn ghost sm" disabled={!online || syncing || deletionBusy || Boolean(deleteApproval)}
       onClick={() => void syncNotes(notification)}>{syncing ? '正在同步…' : '同步笔记'}</button>
   );
-  const syncNotice = syncStatus === 'done' ? <p className="muted" role="status">笔记已同步。</p>
-    : syncStatus === 'error' ? <p className="error" role="alert">同步失败，请重试。</p> : null;
-  const connectionNotice = <p className="muted" role="status">{connectionStatus}</p>;
+  const syncNotice = syncStatus === 'done' ? <p className="muted" style={{ margin: 0, fontSize: 12 }} role="status">笔记已同步。</p>
+    : syncStatus === 'error' ? <p className="error" style={{ margin: 0, fontSize: 12 }} role="alert">同步失败，请重试。</p> : null;
+  const connectionNotice = (
+    <div className="row soft" style={{ fontSize: 12 }} role="status">
+      <span className={`dot ${online ? '' : 'off'}`} />
+      <span>{connectionStatus}</span>
+    </div>
+  );
   const nextCursor = list?.next_cursor;
-  const awaitingDecision = Boolean(deleteApproval);
+
+  const savePill = !online
+    ? <span className="save-pill">离线只读</span>
+    : inlineError
+      ? <span className="save-pill err">保存失败</span>
+      : inlineSaving
+        ? <span className="save-pill dirty">正在保存…</span>
+        : inlineActive
+          ? <span className="save-pill dirty">待保存 · 失焦或 Ctrl+Enter 提交</span>
+          : <span className="save-pill saved">已实时同步</span>;
 
   return (
-    <section className="notes split">
+    <div className="col fill" style={{ minHeight: 0 }}>
+      <PageCardSlot
+        pageKey="notes"
+        request={request}
+        online={online}
+        editing={editingLayout}
+        onEditingChange={setEditingLayout}
+      />
+      <section className={`notes split fill${hasSelection ? ' has-sel' : ''}`}>
       {/* 左侧：搜索与笔记列表 */}
-      <div className={`card col split-list${hasSelection ? ' has-sel' : ''}`} style={{ gap: 10 }}>
+      <div className={`list split-list${hasSelection ? ' has-sel' : ''}`}>
         <div className="row">
-          <h1 style={{ margin: 0, fontSize: 18 }} className="sp">笔记</h1>
+          <h2 style={{ margin: 0, fontSize: 16 }} className="sp">
+            笔记 {editingLayout && <span className="bd warn"><Icon name="lock" small />核心双栏锁定</span>}
+          </h2>
           {!hasSelection && syncButton}
-          <button type="button" className="p sm" disabled={!online || syncing || deletionBusy}
-            onClick={() => navigate('/notes/new')}>新建笔记</button>
+          <button type="button" className="btn sm" disabled={!online || syncing || deletionBusy}
+            onClick={() => navigate('/notes/new')}>
+            <Icon name="plus" small />新建笔记
+          </button>
         </div>
         <form className="row" role="search" onSubmit={submitSearch}>
           <input id="note-query" name="q" type="search" aria-label="搜索标题和正文" placeholder="搜索笔记…"
             defaultValue={search.q} maxLength={maxNoteQueryLength} />
-          <button type="submit" className="sm" disabled={syncing}>搜索</button>
+          <button type="submit" className="btn ghost sm" disabled={syncing}>搜索</button>
         </form>
         {!hasSelection && connectionNotice}
         {!hasSelection && syncNotice}
@@ -448,20 +586,17 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
         {!list && !listError && <p className="mut" role="status">正在加载笔记…</p>}
         {list?.notes.length === 0 && <p className="mut" role="status">{search.q ? '没有找到匹配的笔记。' : '暂无笔记。'}</p>}
         {!!list?.notes.length && (
-          <ul aria-label={search.q ? '搜索结果' : '笔记列表'} className="col" style={{ gap: 4, margin: 0, padding: 0, listStyle: 'none' }}>
+          <ul aria-label={search.q ? '搜索结果' : '笔记列表'} className="col" style={{ gap: 6 }}>
             {list.notes.map((note) => (
-              <li key={note.id} style={{ background: 'transparent', border: 0, padding: 0, margin: 0 }}>
-                <button type="button" className={`item note-result${note.id === selectedId ? ' on' : ''}`}
-                  style={{ padding: '10px 12px', borderRadius: 14 }}
+              <li key={note.id}>
+                <button type="button" className={`nrow note-result${note.id === selectedId ? ' on' : ''}`}
                   disabled={syncing || deletionBusy} onClick={() => openNote(note.id)}>
-                  <strong>{note.title}</strong>
-                  {note.snippet && <span className="mut note-text" style={{ display: 'block', marginTop: 2 }}>{note.snippet}</span>}
-                  <div className="row w" style={{ marginTop: 4 }}>
-                    <span className="mut">
-                      <time dateTime={note.updated_at}>{dateFormat.format(new Date(note.updated_at))}</time>
-                    </span>
-                    {note.archived_at && <span className="tag y">已归档</span>}
+                  <div className="row" style={{ gap: 8 }}>
+                    <strong className="sp" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{note.title}</strong>
+                    {note.archived_at && <span className="bd warn">已归档</span>}
                   </div>
+                  {note.snippet && <small>{note.snippet}</small>}
+                  <time dateTime={note.updated_at}>{dateFormat.format(new Date(note.updated_at))}</time>
                 </button>
               </li>
             ))}
@@ -469,25 +604,29 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
         )}
         {(search.cursors.length > 0 || nextCursor) && (
           <nav className="note-pagination row" aria-label="笔记分页">
-            <button type="button" className="sm" disabled={syncing || !search.cursors.length}
+            <button type="button" className="btn ghost sm" disabled={syncing || !search.cursors.length}
               onClick={() => loadPage({ ...search, cursors: search.cursors.slice(0, -1) })}>上一页</button>
-            <button type="button" className="sm" disabled={syncing || !nextCursor} onClick={() => {
+            <span className="sp" />
+            <button type="button" className="btn ghost sm" disabled={syncing || !nextCursor} onClick={() => {
               if (nextCursor) loadPage({ ...search, cursors: [...search.cursors, nextCursor] });
             }}>下一页</button>
           </nav>
         )}
       </div>
 
-      {/* 右侧：编辑器 / 详情 / 空状态 */}
-      <div className="card col">
-        {deletedNotes.map((note) => (
-          <div className="bar b" key={note.seq}>
-            <span className="sp" role="status">已删除「{note.title}」。</span>
-            <button type="button" className="sm" disabled={!online || syncing || deletionBusy}
-              onClick={() => void undoDeletion(note)}>撤销删除</button>
-          </div>
-        ))}
-        {deletionError && <p className="bar r" role="alert">{deletionError}</p>}
+      {/* 右侧：编辑器 / 详情与就地实时编辑 / 空状态 */}
+      <div className="pane card col">
+        <div className="notice-stack">
+          {deletedNotes.map((note) => (
+            <div className="bar b" key={note.seq}>
+              <span className="sp" role="status">已删除「{note.title}」。</span>
+              <button type="button" className="btn sm" disabled={!online || syncing || deletionBusy}
+                onClick={() => void undoDeletion(note)}>撤销删除</button>
+            </div>
+          ))}
+          {deletionError && <p className="bar r" role="alert">{deletionError}</p>}
+          {inlineError && <p className="bar r" role="alert">{inlineError}</p>}
+        </div>
 
         {isEditingView ? (
           <NoteEditor key={location.key} original={editing ? detail : undefined} online={online}
@@ -501,17 +640,22 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
         ) : selectedId ? (
           <>
             <div className="row w">
-              <button type="button" className="sm" disabled={syncing || deletionBusy || awaitingDecision} onClick={() => {
+              <button type="button" className="btn ghost sm" disabled={syncing || deletionBusy || awaitingDecision} onClick={() => {
                 setDeletionError('');
                 navigate('/notes');
               }}>返回笔记列表</button>
               <span className="sp" />
-              {detail && <>
-                <button type="button" className="sm" disabled={!online || syncing || deletionBusy || awaitingDecision}
-                  onClick={() => navigate('/notes/' + detail.id + '/edit')}>编辑笔记</button>
-                {!awaitingDecision && <button type="button" className="d sm" disabled={!online || syncing || deletionBusy}
-                  onClick={() => void requestDeletion(detail)}>删除笔记</button>}
-              </>}
+              {detail && savePill}
+              {detail && (
+                <>
+                  <button type="button" className="btn ghost sm" disabled={!online || syncing || deletionBusy || awaitingDecision}
+                    onClick={() => navigate('/notes/' + detail.id + '/edit')}>编辑笔记</button>
+                  {!awaitingDecision && (
+                    <button type="button" className="btn d sm" disabled={!online || syncing || deletionBusy}
+                      onClick={() => void requestDeletion(detail)}>删除笔记</button>
+                  )}
+                </>
+              )}
               {syncButton}
             </div>
             {syncNotice}
@@ -520,12 +664,12 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
               <p className="bar y" role="status">原笔记已有较新版本。你这次的修改已保存为冲突副本。</p>
             )}
             {deleteApproval && (
-              <section className="apv col" aria-label="删除确认" aria-busy={deletionBusy}>
+              <section className="apv hi col" aria-label="删除确认" aria-busy={deletionBusy}>
                 <p style={{ margin: 0 }}>删除「{deleteApproval.note.title}」？确认后它会从笔记列表和搜索结果中移除。</p>
                 <div className="row">
-                  <button type="button" className="d" disabled={!online || deletionBusy}
+                  <button type="button" className="btn d sm" disabled={!online || deletionBusy}
                     onClick={() => void decideDeletion('approve')}>确认删除</button>
-                  <button type="button" disabled={!online || deletionBusy}
+                  <button type="button" className="btn ghost sm" disabled={!online || deletionBusy}
                     onClick={() => void decideDeletion('reject')}>取消删除</button>
                 </div>
               </section>
@@ -533,24 +677,173 @@ export function NotePage({ request, sync, setSync, token, renewAccess, cache }: 
             {detailError && <p className="bar r" role="alert">{detailError}</p>}
             {!detail && !detailError && <p className="mut" role="status">正在加载笔记…</p>}
             {detail && (
-              <article className="note-detail" style={{ border: 0, padding: 0, marginTop: 4 }}>
-                <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>{detail.title}</h1>
-                <div className="row w mut" style={{ marginBottom: 14 }}>
-                  <span>更新于 <time dateTime={detail.updated_at}>{dateFormat.format(new Date(detail.updated_at))}</time></span>
-                  {detail.archived_at && <span className="tag y">已归档</span>}
+              <article className="note-detail col" style={{ gap: 8 }}>
+                <div>
+                  {inlineTitle !== undefined && canInlineEdit ? (
+                    <input
+                      className="inline-edit"
+                      aria-label="编辑笔记标题"
+                      style={{ fontSize: 19, fontWeight: 700 }}
+                      value={inlineTitle}
+                      autoFocus
+                      disabled={inlineSaving}
+                      onChange={(e) => setInlineTitle(e.target.value)}
+                      onBlur={() => void commitInlineTitle()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setInlineTitle(undefined);
+                          setInlineError('');
+                        }
+                      }}
+                    />
+                  ) : (
+                    <h1
+                      className={canInlineEdit ? 'inline-click' : undefined}
+                      style={{ margin: 0, fontSize: 20 }}
+                      onClick={() => { if (canInlineEdit) setInlineTitle(detail.title); }}
+                    >
+                      {detail.title}
+                    </h1>
+                  )}
+                  <div className="row w mut" style={{ fontSize: 12, marginTop: 6 }}>
+                    <span>
+                      更新于 <time dateTime={detail.updated_at}>{dateFormat.format(new Date(detail.updated_at))}</time>
+                      {online ? ' · 点击标题或任意段落可就地编辑' : ''}
+                    </span>
+                    {detail.archived_at && <span className="bd warn">已归档</span>}
+                  </div>
                 </div>
-                {detail.blocks.length === 0 && <p className="mut">这条笔记没有正文。</p>}
-                {detail.blocks.map((block) => <p className="note-text" style={{ margin: '6px 0' }} key={block.block_id}>{block.text}</p>)}
+
+                {detail.blocks.length === 0 && !pendingNewBlock && (
+                  <p className="mut" style={{ margin: '4px 0' }}>这条笔记没有正文。</p>
+                )}
+
+                <div className="col" style={{ gap: 4 }}>
+                  {detail.blocks.map((block, idx) => {
+                    const editingThis = inlineBlock?.block_id === block.block_id && canInlineEdit;
+                    return (
+                      <div className={`block-card${editingThis ? ' active' : ''}`} key={block.block_id}>
+                        {editingThis ? (
+                          <div className="col" style={{ gap: 6 }}>
+                            <textarea
+                              className="inline-edit"
+                              aria-label={`编辑第 ${idx + 1} 段`}
+                              rows={3}
+                              autoFocus
+                              disabled={inlineSaving}
+                              value={inlineBlock.text}
+                              onChange={(e) => setInlineBlock({ block_id: block.block_id, text: e.target.value })}
+                              onBlur={() => void commitInlineBlock()}
+                              onKeyDown={(e) => {
+                                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                  e.preventDefault();
+                                  e.currentTarget.blur();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setInlineBlock(undefined);
+                                  setInlineError('');
+                                }
+                              }}
+                            />
+                            <div className="row">
+                              <span className="mut sp" style={{ fontSize: 11.5 }}>第 {idx + 1} 段 · 失焦或 Ctrl+Enter 保存</span>
+                              <button
+                                type="button"
+                                className="btn xs d"
+                                disabled={inlineSaving}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => void removeInlineBlock(block.block_id)}
+                              >
+                                移除段落
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p
+                            className={`note-text${canInlineEdit ? ' inline-click' : ''}`}
+                            style={{ margin: 0 }}
+                            onClick={() => { if (canInlineEdit) setInlineBlock({ block_id: block.block_id, text: block.text }); }}
+                          >
+                            {block.text || <span className="mut">（空段落）</span>}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {pendingNewBlock && canInlineEdit && (
+                    <div className="block-card active">
+                      <div className="col" style={{ gap: 6 }}>
+                        <textarea
+                          className="inline-edit"
+                          aria-label="新增段落"
+                          rows={3}
+                          autoFocus
+                          disabled={inlineSaving}
+                          placeholder="输入新段落内容…"
+                          value={pendingNewBlock.text}
+                          onChange={(e) => setPendingNewBlock({ ...pendingNewBlock, text: e.target.value })}
+                          onBlur={() => void commitPendingNewBlock()}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setPendingNewBlock(undefined);
+                              setInlineError('');
+                            }
+                          }}
+                        />
+                        <div className="row">
+                          <span className="mut sp" style={{ fontSize: 11.5 }}>新增段落 · 失焦或 Ctrl+Enter 保存</span>
+                          <button
+                            type="button"
+                            className="btn xs ghost"
+                            disabled={inlineSaving}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setPendingNewBlock(undefined)}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="row w" style={{ marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    disabled={!canInlineEdit || inlineSaving || Boolean(pendingNewBlock)}
+                    onClick={() => setPendingNewBlock(newTextBlock())}
+                  >
+                    ＋ 添加段落
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => navigate('/ai')}
+                  >
+                    <Icon name="ai" small />用 AI 处理这条笔记
+                  </button>
+                </div>
               </article>
             )}
           </>
         ) : (
           <div className="col" style={{ padding: '40px 12px', alignItems: 'center', textAlign: 'center' }}>
-            <div style={{ fontSize: 32 }}>📝</div>
-            <div className="mut">选择左侧笔记查看，或点击「新建笔记」开始书写</div>
+            <Icon name="note" />
+            <div className="mut">选择左侧笔记查看并就地编辑，或点击「新建笔记」开始书写</div>
           </div>
         )}
       </div>
-    </section>
+      </section>
+    </div>
   );
 }
